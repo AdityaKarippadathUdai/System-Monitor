@@ -4,8 +4,8 @@ use crate::gpu::GpuMonitor;
 use crate::memory::collect_memory_stats;
 use crate::models::{KillResult, NetworkInterface, ProcessInfo, SystemOverview};
 use crate::network::models::{
-    NetworkConnection, NetworkHistoryResponse, NetworkTrafficOverview, ProcessNetworkDetails,
-    ProcessNetworkUsage,
+    NetworkConnection, NetworkHistoryResponse, NetworkInterfaceDetails, NetworkStatistics,
+    NetworkTrafficOverview, ProcessNetworkDetails, ProcessNetworkUsage,
 };
 use crate::network::{AdvancedNetworkMonitor, NetworkMonitor, NetworkStreamPayload};
 use crate::platform::{build_system_info, collect_static_platform_info, PlatformStaticInfo};
@@ -228,6 +228,39 @@ impl MonitorEngine {
     pub fn set_network_interface(&self, interface_name: String) -> String {
         let mut adv = self.advanced_network.lock().unwrap();
         adv.set_interface(interface_name)
+    }
+
+    pub fn set_include_virtual_interfaces(&self, include: bool) -> bool {
+        let mut adv = self.advanced_network.lock().unwrap();
+        adv.set_include_virtual(include)
+    }
+
+    pub fn get_network_statistics(&self, interface_name: Option<String>) -> NetworkStatistics {
+        let adv = self.advanced_network.lock().unwrap();
+        if let Some(stats) = adv.get_statistics(interface_name.as_deref()) {
+            return stats;
+        }
+        drop(adv);
+        self.collect_network_stream().overview.statistics
+    }
+
+    pub fn get_network_interface_details(
+        &self,
+        interface_name: String,
+        period: Option<String>,
+    ) -> Option<NetworkInterfaceDetails> {
+        let p = period.unwrap_or_else(|| "5m".to_string());
+        {
+            let adv = self.advanced_network.lock().unwrap();
+            if adv.get_cached_interfaces().is_empty() {
+                drop(adv);
+                let _ = self.collect_network_stream();
+            } else {
+                return adv.get_interface_details(&interface_name, &p);
+            }
+        }
+        let adv = self.advanced_network.lock().unwrap();
+        adv.get_interface_details(&interface_name, &p)
     }
 
     pub fn get_network_history(

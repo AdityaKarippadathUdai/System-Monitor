@@ -20,7 +20,12 @@ import {
   CartesianGrid,
 } from 'recharts';
 import { BandwidthUnit, ProcessNetworkDetails } from '../../types/system';
-import { formatBandwidthRate, formatBytes } from '../../utils/formatters';
+import {
+  convertBandwidthValue,
+  formatBandwidthConverted,
+  formatBandwidthRate,
+  formatBytes,
+} from '../../utils/formatters';
 import { AppIconBadge } from './AppIconBadge';
 
 interface ApplicationDetailsViewProps {
@@ -42,16 +47,12 @@ export const ApplicationDetailsView: React.FC<ApplicationDetailsViewProps> = ({
     if (!details) return [];
     return details.history.map((p) => ({
       ...p,
-      dlValue: unit === 'bits' ? p.downloadBytesSec * 8 : p.downloadBytesSec,
-      ulValue: unit === 'bits' ? p.uploadBytesSec * 8 : p.uploadBytesSec,
+      dlValue: convertBandwidthValue(p.downloadBytesSec, unit),
+      ulValue: convertBandwidthValue(p.uploadBytesSec, unit),
     }));
   }, [details, unit]);
 
-  const formatAxisValue = (val: number) => {
-    if (!Number.isFinite(val) || val <= 0) return unit === 'bits' ? '0 bps' : '0 B/s';
-    const rawBytesPerSec = unit === 'bits' ? val / 8 : val;
-    return formatBandwidthRate(rawBytesPerSec, unit, 1);
-  };
+  const formatAxisValue = (val: number) => formatBandwidthConverted(val, unit, 1);
 
   if (isLoading && !details) {
     return (

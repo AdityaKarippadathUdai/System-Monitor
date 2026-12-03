@@ -1,4 +1,4 @@
-import { HealthStatus } from '../types/system';
+import { BandwidthUnit, HealthStatus } from '../types/system';
 
 /**
  * Format bytes into human-readable string (KB, MB, GB, TB)
@@ -34,22 +34,91 @@ export function formatSpeed(bytesPerSec: number | null | undefined, decimals: nu
 export function formatBitsSpeed(bytesPerSec: number | null | undefined, decimals: number = 1): string {
   if (bytesPerSec === null || bytesPerSec === undefined || !Number.isFinite(bytesPerSec)) return 'N/A';
   const bits = bytesPerSec * 8;
-  if (bits <= 0) return '0 bps';
+  if (bits <= 0) return '0 Bits/s';
   const k = 1000;
-  const sizes = ['bps', 'Kbps', 'Mbps', 'Gbps', 'Tbps'];
+  const sizes = ['Bits/s', 'Kbps', 'Mbps', 'Gbps', 'Tbps'];
   const i = Math.min(Math.floor(Math.log(bits) / Math.log(k)), sizes.length - 1);
-  if (i <= 0) return `${Math.round(bits)} bps`;
+  if (i <= 0) return `${Math.round(bits)} Bits/s`;
   return `${parseFloat((bits / Math.pow(k, i)).toFixed(decimals))} ${sizes[i]}`;
+}
+
+export function convertBandwidthValue(bytesPerSec: number, unit: BandwidthUnit = 'KB/s'): number {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return 0;
+  switch (unit) {
+    case 'B/s':
+    case 'bytes':
+      return bytesPerSec;
+    case 'KB/s':
+      return bytesPerSec / 1024;
+    case 'MB/s':
+      return bytesPerSec / (1024 * 1024);
+    case 'Bits/s':
+    case 'bits':
+      return bytesPerSec * 8;
+    case 'Mbps':
+      return (bytesPerSec * 8) / 1_000_000;
+  }
+}
+
+export function formatBandwidthConverted(
+  valueInUnit: number,
+  unit: BandwidthUnit = 'KB/s',
+  decimals?: number
+): string {
+  if (!Number.isFinite(valueInUnit) || valueInUnit <= 0) {
+    switch (unit) {
+      case 'B/s':
+      case 'bytes':
+        return '0 B/s';
+      case 'KB/s':
+        return '0 KB/s';
+      case 'MB/s':
+        return '0 MB/s';
+      case 'Bits/s':
+      case 'bits':
+        return '0 Bits/s';
+      case 'Mbps':
+        return '0 Mbps';
+    }
+  }
+
+  switch (unit) {
+    case 'B/s':
+      return `${Math.round(valueInUnit).toLocaleString()} B/s`;
+    case 'KB/s': {
+      const dm = decimals ?? (valueInUnit < 10 ? 2 : 1);
+      return `${parseFloat(valueInUnit.toFixed(dm)).toLocaleString()} KB/s`;
+    }
+    case 'MB/s': {
+      const dm = decimals ?? (valueInUnit < 1 ? 3 : valueInUnit < 10 ? 2 : 1);
+      return `${parseFloat(valueInUnit.toFixed(dm)).toLocaleString()} MB/s`;
+    }
+    case 'Bits/s':
+      return `${Math.round(valueInUnit).toLocaleString()} Bits/s`;
+    case 'Mbps': {
+      const dm = decimals ?? (valueInUnit < 1 ? 3 : valueInUnit < 10 ? 2 : 1);
+      return `${parseFloat(valueInUnit.toFixed(dm)).toLocaleString()} Mbps`;
+    }
+    case 'bits':
+      return formatBitsSpeed(valueInUnit / 8, decimals ?? 1);
+    case 'bytes':
+    default:
+      return formatSpeed(valueInUnit, decimals ?? 1);
+  }
 }
 
 export function formatBandwidthRate(
   bytesPerSec: number | null | undefined,
-  unit: 'bytes' | 'bits' = 'bytes',
-  decimals: number = 1
+  unit: BandwidthUnit = 'KB/s',
+  decimals?: number
 ): string {
-  return unit === 'bits'
-    ? formatBitsSpeed(bytesPerSec, decimals)
-    : formatSpeed(bytesPerSec, decimals);
+  if (bytesPerSec === null || bytesPerSec === undefined || !Number.isFinite(bytesPerSec)) {
+    return 'N/A';
+  }
+  if (unit === 'bytes') return formatSpeed(bytesPerSec, decimals ?? 1);
+  if (unit === 'bits') return formatBitsSpeed(bytesPerSec, decimals ?? 1);
+  const converted = convertBandwidthValue(bytesPerSec, unit);
+  return formatBandwidthConverted(converted, unit, decimals);
 }
 
 /**

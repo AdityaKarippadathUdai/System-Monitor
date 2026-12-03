@@ -14,6 +14,8 @@ import {
   NetworkConnection,
   ProcessNetworkUsage,
   NetworkHistoryResponse,
+  NetworkInterfaceDetails,
+  NetworkStatistics,
   ProcessNetworkDetails,
   NetworkStreamPayload,
   NetworkTimePeriod,
@@ -63,6 +65,12 @@ export interface ISystemMonitorService {
   getNetworkConnections(): Promise<NetworkConnection[]>;
   getProcessNetworkDetails(pid: number): Promise<ProcessNetworkDetails | null>;
   setNetworkInterface(interfaceName: string): Promise<string>;
+  setIncludeVirtualInterfaces(include: boolean): Promise<boolean>;
+  getNetworkStatistics(interfaceName?: string): Promise<NetworkStatistics>;
+  getNetworkInterfaceDetails(
+    interfaceName: string,
+    period?: NetworkTimePeriod
+  ): Promise<NetworkInterfaceDetails | null>;
   getNetworkHistory(period: NetworkTimePeriod, interfaceName?: string): Promise<NetworkHistoryResponse>;
 }
 
@@ -192,6 +200,63 @@ class RealSystemMonitorService implements ISystemMonitorService {
     });
     const data = await res.json();
     return data.selectedInterface || interfaceName;
+  }
+
+  async setIncludeVirtualInterfaces(include: boolean): Promise<boolean> {
+    if (this.isTauriAvailable()) {
+      try {
+        return await invokeTauriCommand<boolean>('set_include_virtual_interfaces', { include });
+      } catch (err) {
+        console.warn('[SystemMonitor] Tauri set_include_virtual_interfaces fallback:', err);
+      }
+    }
+    const res = await fetch('/api/network/virtual', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ includeVirtual: include }),
+    });
+    const data = await res.json();
+    return Boolean(data.includeVirtual);
+  }
+
+  async getNetworkStatistics(interfaceName?: string): Promise<NetworkStatistics> {
+    if (this.isTauriAvailable()) {
+      try {
+        return await invokeTauriCommand<NetworkStatistics>('get_network_statistics', {
+          interfaceName: interfaceName ?? null,
+        });
+      } catch (err) {
+        console.warn('[SystemMonitor] Tauri get_network_statistics fallback:', err);
+      }
+    }
+    const params = new URLSearchParams();
+    if (interfaceName) params.set('iface', interfaceName);
+    const qs = params.toString();
+    const res = await fetch(`/api/network/statistics${qs ? `?${qs}` : ''}`);
+    if (!res.ok) throw new Error(`Failed to fetch network statistics: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getNetworkInterfaceDetails(
+    interfaceName: string,
+    period: NetworkTimePeriod = '5m'
+  ): Promise<NetworkInterfaceDetails | null> {
+    if (this.isTauriAvailable()) {
+      try {
+        return await invokeTauriCommand<NetworkInterfaceDetails | null>(
+          'get_network_interface_details',
+          { interfaceName, period }
+        );
+      } catch (err) {
+        console.warn('[SystemMonitor] Tauri get_network_interface_details fallback:', err);
+      }
+    }
+    const params = new URLSearchParams({ period });
+    const res = await fetch(
+      `/api/network/interface/${encodeURIComponent(interfaceName)}?${params.toString()}`
+    );
+    if (!res.ok) return null;
+    return await res.json();
   }
 
   async getNetworkHistory(

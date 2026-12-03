@@ -5,6 +5,7 @@ pub mod interfaces;
 pub mod linux;
 pub mod models;
 pub mod processes;
+pub mod statistics;
 pub mod traffic;
 #[cfg(target_os = "windows")]
 pub mod windows;
@@ -15,12 +16,17 @@ use history::NetworkHistoryStore;
 use interfaces::{collect_interfaces, pick_default_active_interface};
 use models::{
     NetworkAttributionCapabilities, NetworkConnection, NetworkHistoryResponse,
-    NetworkTrafficOverview, PlatformSocketSnapshot, ProcessNetworkDetails, ProcessNetworkUsage,
+    NetworkInterfaceDetails, NetworkStatistics, NetworkTrafficOverview, PlatformSocketSnapshot,
+    ProcessNetworkDetails, ProcessNetworkUsage,
 };
 use processes::ProcessNetworkTracker;
+use statistics::{
+    build_network_statistics, build_single_interface_statistics, is_included_in_aggregate,
+    BandwidthRateCalculator,
+};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::{Networks, Pid, System};
-use traffic::TrafficAggregator;
+use traffic::{AggregatedTraffic, TrafficAggregator};
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,21 +37,18 @@ pub struct NetworkStreamPayload {
 }
 
 pub struct NetworkMonitor {
-    last_sample: Instant,
+    rate_calc: BandwidthRateCalculator,
 }
 
 impl NetworkMonitor {
     pub fn new() -> Self {
         Self {
-            last_sample: Instant::now(),
+            rate_calc: BandwidthRateCalculator::new(),
         }
     }
 
     pub fn collect(&mut self, networks: &Networks) -> NetworkStats {
-        let elapsed_secs = self.last_sample.elapsed().as_secs_f64().max(0.05);
-        self.last_sample = Instant::now();
-
-        let interfaces = collect_interfaces(networks, elapsed_secs);
+        let interfaces = collect_interfaces(networks, &mut self.rate_calc);
 
         let mut total_rx_sec = 0u64;
         let mut total_tx_sec = 0u64;
@@ -84,6 +87,7 @@ pub struct AdvancedNetworkMonitor {
     last_processes: Vec<ProcessNetworkUsage>,
     last_capabilities: NetworkAttributionCapabilities,
     last_overview: Option<NetworkTrafficOverview>,
+    last_statistics: Option<NetworkStatistics>,
 }
 
 impl AdvancedNetworkMonitor {
@@ -98,12 +102,157 @@ impl AdvancedNetworkMonitor {
             last_processes: Vec::new(),
             last_capabilities: default_capabilities(),
             last_overview: None,
+            last_statistics: None,
         }
     }
 
     pub fn set_interface(&mut self, iface: String) -> String {
         self.traffic.set_selected_interface(iface);
         self.traffic.selected_interface().to_string()
+    }
+
+    pub fn set_include_virtual(&mut self, include: bool) -> bool {
+        self.traffic.set_include_virtual(include)
+    }
+
+    fn record_all_interface_histories(
+        &mut self,
+        agg: &AggregatedTraffic,
+        interfaces: &[NetworkInterface],
+        timestamp_ms: u64,
+        active_conns: usize,
+        processes: &[ProcessNetworkUsage],
+    ) {
+        self.history.record_sample(
+            &agg.selected_interface,
+            timestamp_ms,
+            agg.download_speed,
+            agg.upload_speed,
+            agg.delta_rx,
+            agg.delta_tx,
+            active_conns,
+            processes,
+        );
+
+        // Record background history for every individual interface (skipping whichever matches selected_interface)
+        for (iface_name, (dl_spd, ul_spd, drx, dtx, _, _)) in &agg.per_iface_snapshots {
+            if iface_name != &agg.selected_interface {
+                self.history.record_interface_sample(
+                    iface_name,
+                    timestamp_ms,
+                    *dl_spd,
+                    *ul_spd,
+                    *drx,
+                    *dtx,
+                    active_conns,
+                );
+            }
+        }
+
+        // Also keep "all" stream continuously populated even when viewing a single interface
+        if agg.selected_interface != "all" {
+            let mut sum_dl = 0u64;
+            let mut sum_ul = 0u64;
+            let mut sum_drx = 0u64;
+            let mut sum_dtx = 0u64;
+            for iface in interfaces {
+                if is_included_in_aggregate(iface, agg.include_virtual) {
+                    if let Some(&(dl, ul, drx, dtx, _, _)) = agg.per_iface_snapshots.get(&iface.name)
+                    {
+                        sum_dl = sum_dl.saturating_add(dl);
+                        sum_ul = sum_ul.saturating_add(ul);
+                        sum_drx = sum_drx.saturating_add(drx);
+                        sum_dtx = sum_dtx.saturating_add(dtx);
+                    }
+                }
+            }
+            self.history.record_interface_sample(
+                "all",
+                timestamp_ms,
+                sum_dl,
+                sum_ul,
+                sum_drx,
+                sum_dtx,
+                active_conns,
+            );
+        }
+    }
+
+    fn build_overview(
+        &self,
+        agg: &AggregatedTraffic,
+        net_stats: &NetworkStats,
+        active_conns: usize,
+        total_conns: usize,
+        capabilities: NetworkAttributionCapabilities,
+        timestamp_ms: u64,
+    ) -> NetworkTrafficOverview {
+        let statistics = build_network_statistics(
+            &net_stats.interfaces,
+            &agg.selected_interface,
+            agg.include_virtual,
+            agg,
+            timestamp_ms,
+        );
+
+        let scoped_iface = if agg.selected_interface == "all" {
+            net_stats
+                .interfaces
+                .iter()
+                .find(|i| i.name == net_stats.active_interface)
+                .or_else(|| {
+                    net_stats
+                        .interfaces
+                        .iter()
+                        .find(|i| i.is_up && is_included_in_aggregate(i, agg.include_virtual))
+                })
+        } else {
+            net_stats
+                .interfaces
+                .iter()
+                .find(|i| i.name == agg.selected_interface)
+        };
+
+        let is_connected = if agg.selected_interface == "all" {
+            statistics.active_interfaces_count > 0
+        } else {
+            scoped_iface.map(|i| i.is_up).unwrap_or(false)
+        };
+
+        let period_totals = self
+            .history
+            .compute_period_totals(&agg.selected_interface, timestamp_ms);
+
+        NetworkTrafficOverview {
+            selected_interface: agg.selected_interface.clone(),
+            active_interface: net_stats.active_interface.clone(),
+            include_virtual: agg.include_virtual,
+            connection_status: if is_connected {
+                "Connected".to_string()
+            } else {
+                "Disconnected".to_string()
+            },
+            current_ipv4: scoped_iface.and_then(|i| i.ip4.clone()),
+            current_ipv6: scoped_iface.and_then(|i| i.ip6.clone()),
+            download_speed_bytes_sec: agg.download_speed,
+            upload_speed_bytes_sec: agg.upload_speed,
+            peak_download_bytes_sec: agg.peak_download_speed,
+            peak_upload_bytes_sec: agg.peak_upload_speed,
+            total_downloaded_bytes: agg.total_downloaded,
+            total_uploaded_bytes: agg.total_uploaded,
+            session_downloaded_bytes: agg.session_downloaded,
+            session_uploaded_bytes: agg.session_uploaded,
+            active_interfaces_count: statistics.active_interfaces_count,
+            disconnected_interfaces_count: statistics.disconnected_interfaces_count,
+            total_interfaces_count: statistics.total_interfaces_count,
+            active_connections_count: active_conns,
+            total_connections_count: total_conns,
+            period_totals,
+            statistics,
+            interfaces: net_stats.interfaces.clone(),
+            capabilities,
+            timestamp: timestamp_ms,
+        }
     }
 
     /// Lightweight update from SystemOverview loop so 24h/7d traffic history stays populated
@@ -117,34 +266,24 @@ impl AdvancedNetworkMonitor {
             .filter(|c| is_active_connection_state(&c.state))
             .count();
 
-        self.history.record_sample(
-            &agg.selected_interface,
+        self.record_all_interface_histories(
+            &agg,
+            &net_stats.interfaces,
             timestamp_ms,
-            agg.download_speed,
-            agg.upload_speed,
-            agg.delta_rx,
-            agg.delta_tx,
             active_conns,
             &[],
         );
 
-        self.last_overview = Some(NetworkTrafficOverview {
-            selected_interface: agg.selected_interface,
-            active_interface: net_stats.active_interface.clone(),
-            download_speed_bytes_sec: agg.download_speed,
-            upload_speed_bytes_sec: agg.upload_speed,
-            peak_download_bytes_sec: agg.peak_download_speed,
-            peak_upload_bytes_sec: agg.peak_upload_speed,
-            total_downloaded_bytes: agg.total_downloaded,
-            total_uploaded_bytes: agg.total_uploaded,
-            session_downloaded_bytes: agg.session_downloaded,
-            session_uploaded_bytes: agg.session_uploaded,
-            active_connections_count: active_conns,
-            total_connections_count: self.last_connections.len(),
-            interfaces: net_stats.interfaces.clone(),
-            capabilities: self.last_capabilities.clone(),
-            timestamp: timestamp_ms,
-        });
+        let overview = self.build_overview(
+            &agg,
+            net_stats,
+            active_conns,
+            self.last_connections.len(),
+            self.last_capabilities.clone(),
+            timestamp_ms,
+        );
+        self.last_statistics = Some(overview.statistics.clone());
+        self.last_overview = Some(overview);
     }
 
     /// Full native socket, connection, and per-process network telemetry collection.
@@ -167,35 +306,24 @@ impl AdvancedNetworkMonitor {
             .proc_tracker
             .collect(&snapshot, sys, system_total_speed);
 
-        self.history.record_sample(
-            &agg.selected_interface,
+        self.record_all_interface_histories(
+            &agg,
+            &net_stats.interfaces,
             now_ms,
-            agg.download_speed,
-            agg.upload_speed,
-            agg.delta_rx,
-            agg.delta_tx,
             active_conns,
             &processes,
         );
 
-        let overview = NetworkTrafficOverview {
-            selected_interface: agg.selected_interface,
-            active_interface: net_stats.active_interface.clone(),
-            download_speed_bytes_sec: agg.download_speed,
-            upload_speed_bytes_sec: agg.upload_speed,
-            peak_download_bytes_sec: agg.peak_download_speed,
-            peak_upload_bytes_sec: agg.peak_upload_speed,
-            total_downloaded_bytes: agg.total_downloaded,
-            total_uploaded_bytes: agg.total_uploaded,
-            session_downloaded_bytes: agg.session_downloaded,
-            session_uploaded_bytes: agg.session_uploaded,
-            active_connections_count: active_conns,
-            total_connections_count: connections.len(),
-            interfaces: net_stats.interfaces.clone(),
-            capabilities: snapshot.capabilities,
-            timestamp: now_ms,
-        };
+        let overview = self.build_overview(
+            &agg,
+            net_stats,
+            active_conns,
+            connections.len(),
+            snapshot.capabilities,
+            now_ms,
+        );
 
+        self.last_statistics = Some(overview.statistics.clone());
         self.last_overview = Some(overview.clone());
         self.last_connections = connections.clone();
         self.last_processes = processes.clone();
@@ -205,6 +333,86 @@ impl AdvancedNetworkMonitor {
             processes,
             connections,
         }
+    }
+
+    pub fn get_statistics(&self, interface_name: Option<&str>) -> Option<NetworkStatistics> {
+        let target = interface_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(name) = target {
+            if name != "all" {
+                let iface = self.last_interfaces.iter().find(|i| i.name == name)?;
+                let (sess_rx, sess_tx, peak_rx, peak_tx) = self.traffic.get_iface_stats(name);
+                let active_count = self
+                    .last_interfaces
+                    .iter()
+                    .filter(|i| is_included_in_aggregate(i, self.traffic.include_virtual()) && i.is_up)
+                    .count();
+                let total_count = self
+                    .last_interfaces
+                    .iter()
+                    .filter(|i| is_included_in_aggregate(i, self.traffic.include_virtual()))
+                    .count();
+                return Some(build_single_interface_statistics(
+                    iface,
+                    sess_rx,
+                    sess_tx,
+                    peak_rx,
+                    peak_tx,
+                    active_count,
+                    total_count.saturating_sub(active_count),
+                    total_count,
+                    current_timestamp_ms(),
+                ));
+            }
+        }
+        self.last_statistics.clone()
+    }
+
+    pub fn get_interface_details(
+        &self,
+        interface_name: &str,
+        period: &str,
+    ) -> Option<NetworkInterfaceDetails> {
+        let iface = self
+            .last_interfaces
+            .iter()
+            .find(|i| i.name == interface_name)?
+            .clone();
+        let active_primary = pick_default_active_interface(&self.last_interfaces);
+        let now_ms = current_timestamp_ms();
+        let (sess_rx, sess_tx, peak_rx, peak_tx) = self.traffic.get_iface_stats(interface_name);
+        let active_count = self
+            .last_interfaces
+            .iter()
+            .filter(|i| is_included_in_aggregate(i, self.traffic.include_virtual()) && i.is_up)
+            .count();
+        let total_count = self
+            .last_interfaces
+            .iter()
+            .filter(|i| is_included_in_aggregate(i, self.traffic.include_virtual()))
+            .count();
+        let statistics = build_single_interface_statistics(
+            &iface,
+            sess_rx,
+            sess_tx,
+            peak_rx,
+            peak_tx,
+            active_count,
+            total_count.saturating_sub(active_count),
+            total_count,
+            now_ms,
+        );
+        let history = self
+            .history
+            .get_interface_history(interface_name, period, now_ms);
+
+        Some(NetworkInterfaceDetails {
+            is_primary: iface.name == active_primary,
+            interface: iface,
+            statistics,
+            history,
+        })
     }
 
     pub fn get_cached_interfaces(&self) -> Vec<NetworkInterface> {

@@ -4,20 +4,39 @@ import {
   ArrowUpRight,
   Download,
   Upload,
-  Cable,
+  Network,
   Wifi,
   Radio,
   Shield,
   Cpu,
   Globe,
+  CheckCircle2,
+  XCircle,
 } from 'lucide-react';
-import { BandwidthUnit, NetworkInterface, NetworkTrafficOverview } from '../../types/system';
+import {
+  BandwidthUnit,
+  NetworkInterface,
+  NetworkTrafficOverview,
+  TrackingTotalPeriod,
+} from '../../types/network';
 import { formatBandwidthRate, formatBytes } from '../../utils/formatters';
 
 interface NetworkOverviewCardsProps {
   overview: NetworkTrafficOverview;
   unit: BandwidthUnit;
+  trackingPeriod: TrackingTotalPeriod;
+  onTrackingPeriodChange: (period: TrackingTotalPeriod) => void;
 }
+
+const TRACKING_OPTIONS: { value: TrackingTotalPeriod; label: string }[] = [
+  { value: 'session', label: 'Session' },
+  { value: '5m', label: '5m' },
+  { value: '30m', label: '30m' },
+  { value: '1h', label: '1h' },
+  { value: '24h', label: '24h' },
+  { value: '7d', label: '7d' },
+  { value: 'total', label: 'OS Total' },
+];
 
 function getInterfaceIcon(type?: NetworkInterface['type']) {
   switch (type) {
@@ -34,26 +53,71 @@ function getInterfaceIcon(type?: NetworkInterface['type']) {
   }
 }
 
-export const NetworkOverviewCards: React.FC<NetworkOverviewCardsProps> = ({ overview, unit }) => {
+export const NetworkOverviewCards: React.FC<NetworkOverviewCardsProps> = ({
+  overview,
+  unit,
+  trackingPeriod,
+  onTrackingPeriodChange,
+}) => {
   const selectedIfaceObj =
     overview.selectedInterface !== 'all'
       ? overview.interfaces.find((i) => i.name === overview.selectedInterface)
       : overview.interfaces.find((i) => i.name === overview.activeInterface) ||
         overview.interfaces.find((i) => i.isUp && i.type !== 'loopback');
 
-  const interfaceTitle =
-    overview.selectedInterface === 'all' ? 'All Interfaces' : overview.selectedInterface;
-
-  const interfaceSubtitle =
+  const scopeLabel =
     overview.selectedInterface === 'all'
-      ? `Primary: ${overview.activeInterface || 'None'} · ${
-          overview.interfaces.filter((i) => i.isUp && i.type !== 'loopback').length
-        } up`
-      : selectedIfaceObj
-      ? `${selectedIfaceObj.type.toUpperCase()} · ${selectedIfaceObj.isUp ? 'UP' : 'DOWN'}${
-          selectedIfaceObj.speedMbps ? ` · ${selectedIfaceObj.speedMbps} Mbps` : ''
-        }`
-      : 'Selected Interface';
+      ? `All (${overview.activeInterface || 'Auto'})`
+      : overview.selectedInterface;
+
+  const includeVirtual = overview.includeVirtual ?? true;
+  const eligibleInterfaces = overview.interfaces.filter(
+    (i) => i.type !== 'loopback' && (includeVirtual || i.type !== 'virtual')
+  );
+  const activeCount =
+    overview.activeInterfacesCount ?? eligibleInterfaces.filter((i) => i.isUp).length;
+  const totalCount = overview.totalInterfacesCount ?? eligibleInterfaces.length;
+  const disconnectedCount =
+    overview.disconnectedInterfacesCount ?? Math.max(0, totalCount - activeCount);
+
+  const isConnected =
+    overview.connectionStatus === 'Connected' ||
+    (overview.selectedInterface === 'all' ? activeCount > 0 : Boolean(selectedIfaceObj?.isUp));
+
+  const currentIp =
+    overview.currentIpv4 ||
+    overview.currentIpv6 ||
+    selectedIfaceObj?.ip4 ||
+    selectedIfaceObj?.ip6 ||
+    'No IP assigned';
+
+  const getTrackedTotals = () => {
+    if (trackingPeriod === 'total') {
+      return {
+        dl: overview.totalDownloadedBytes,
+        ul: overview.totalUploadedBytes,
+        subDl: `Session: ${formatBytes(overview.sessionDownloadedBytes)}`,
+        subUl: `Session: ${formatBytes(overview.sessionUploadedBytes)}`,
+      };
+    }
+    if (trackingPeriod === 'session') {
+      return {
+        dl: overview.sessionDownloadedBytes,
+        ul: overview.sessionUploadedBytes,
+        subDl: `OS Counter: ${formatBytes(overview.totalDownloadedBytes)}`,
+        subUl: `OS Counter: ${formatBytes(overview.totalUploadedBytes)}`,
+      };
+    }
+    const bucket = overview.periodTotals?.[trackingPeriod];
+    return {
+      dl: bucket ? bucket.downloadedBytes : overview.sessionDownloadedBytes,
+      ul: bucket ? bucket.uploadedBytes : overview.sessionUploadedBytes,
+      subDl: `Session: ${formatBytes(overview.sessionDownloadedBytes)}`,
+      subUl: `Session: ${formatBytes(overview.sessionUploadedBytes)}`,
+    };
+  };
+
+  const tracked = getTrackedTotals();
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
@@ -70,8 +134,14 @@ export const NetworkOverviewCards: React.FC<NetworkOverviewCardsProps> = ({ over
         <div className="text-xl font-bold text-slate-100 font-mono-num truncate">
           {formatBandwidthRate(overview.downloadSpeedBytesSec, unit)}
         </div>
-        <div className="text-[11px] text-slate-400 font-mono-num mt-1.5 truncate">
-          Peak: <span className="text-emerald-400">{formatBandwidthRate(overview.peakDownloadBytesSec, unit)}</span>
+        <div className="text-[11px] text-slate-400 font-mono-num mt-1.5 flex items-center justify-between gap-1 truncate">
+          <span className="truncate">
+            Peak:{' '}
+            <span className="text-emerald-400">
+              {formatBandwidthRate(overview.peakDownloadBytesSec, unit)}
+            </span>
+          </span>
+          <span className="text-slate-500 truncate">{scopeLabel}</span>
         </div>
       </div>
 
@@ -88,80 +158,136 @@ export const NetworkOverviewCards: React.FC<NetworkOverviewCardsProps> = ({ over
         <div className="text-xl font-bold text-slate-100 font-mono-num truncate">
           {formatBandwidthRate(overview.uploadSpeedBytesSec, unit)}
         </div>
-        <div className="text-[11px] text-slate-400 font-mono-num mt-1.5 truncate">
-          Peak: <span className="text-sky-400">{formatBandwidthRate(overview.peakUploadBytesSec, unit)}</span>
+        <div className="text-[11px] text-slate-400 font-mono-num mt-1.5 flex items-center justify-between gap-1 truncate">
+          <span className="truncate">
+            Peak:{' '}
+            <span className="text-sky-400">
+              {formatBandwidthRate(overview.peakUploadBytesSec, unit)}
+            </span>
+          </span>
+          <span className="text-slate-500 truncate">{scopeLabel}</span>
         </div>
       </div>
 
       {/* 3. Total Downloaded */}
       <div className="bg-[#0B1118] border border-[#1A2633] rounded-lg p-3.5 flex flex-col justify-between min-w-0">
-        <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="flex items-center justify-between gap-1.5 mb-2">
           <span className="text-[11px] font-medium text-slate-400 uppercase tracking-wider truncate">
             Total Downloaded
           </span>
-          <div className="p-1.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shrink-0">
-            <Download className="w-3.5 h-3.5" />
+          <div className="flex items-center gap-1 shrink-0">
+            <select
+              value={trackingPeriod}
+              onChange={(e) => onTrackingPeriodChange(e.target.value as TrackingTotalPeriod)}
+              aria-label="Tracking period for downloaded total"
+              className="bg-[#080B10] border border-[#1A2633] rounded px-1.5 py-0.5 text-[10px] font-mono-num text-slate-300 focus:border-cyan-500 focus:outline-none cursor-pointer"
+            >
+              {TRACKING_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <div className="p-1.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shrink-0">
+              <Download className="w-3.5 h-3.5" />
+            </div>
           </div>
         </div>
         <div className="text-xl font-bold text-slate-100 font-mono-num truncate">
-          {formatBytes(overview.totalDownloadedBytes)}
+          {formatBytes(tracked.dl)}
         </div>
         <div className="text-[11px] text-slate-400 font-mono-num mt-1.5 truncate">
-          Session: <span className="text-slate-200">{formatBytes(overview.sessionDownloadedBytes)}</span>
+          {tracked.subDl}
         </div>
       </div>
 
       {/* 4. Total Uploaded */}
       <div className="bg-[#0B1118] border border-[#1A2633] rounded-lg p-3.5 flex flex-col justify-between min-w-0">
-        <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="flex items-center justify-between gap-1.5 mb-2">
           <span className="text-[11px] font-medium text-slate-400 uppercase tracking-wider truncate">
             Total Uploaded
           </span>
-          <div className="p-1.5 rounded bg-sky-500/10 text-sky-400 border border-sky-500/20 shrink-0">
-            <Upload className="w-3.5 h-3.5" />
+          <div className="flex items-center gap-1 shrink-0">
+            <select
+              value={trackingPeriod}
+              onChange={(e) => onTrackingPeriodChange(e.target.value as TrackingTotalPeriod)}
+              aria-label="Tracking period for uploaded total"
+              className="bg-[#080B10] border border-[#1A2633] rounded px-1.5 py-0.5 text-[10px] font-mono-num text-slate-300 focus:border-cyan-500 focus:outline-none cursor-pointer"
+            >
+              {TRACKING_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <div className="p-1.5 rounded bg-sky-500/10 text-sky-400 border border-sky-500/20 shrink-0">
+              <Upload className="w-3.5 h-3.5" />
+            </div>
           </div>
         </div>
         <div className="text-xl font-bold text-slate-100 font-mono-num truncate">
-          {formatBytes(overview.totalUploadedBytes)}
+          {formatBytes(tracked.ul)}
         </div>
         <div className="text-[11px] text-slate-400 font-mono-num mt-1.5 truncate">
-          Session: <span className="text-slate-200">{formatBytes(overview.sessionUploadedBytes)}</span>
+          {tracked.subUl}
         </div>
       </div>
 
-      {/* 5. Active Connections */}
+      {/* 5. Active Interfaces */}
       <div className="bg-[#0B1118] border border-[#1A2633] rounded-lg p-3.5 flex flex-col justify-between min-w-0">
         <div className="flex items-center justify-between gap-2 mb-2">
           <span className="text-[11px] font-medium text-slate-400 uppercase tracking-wider truncate">
-            Active Connections
+            Active Interfaces
           </span>
           <div className="p-1.5 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 shrink-0">
-            <Cable className="w-3.5 h-3.5" />
+            <Network className="w-3.5 h-3.5" />
           </div>
         </div>
         <div className="text-xl font-bold text-slate-100 font-mono-num truncate">
-          {overview.activeConnectionsCount}
+          {activeCount}
+          <span className="text-xs font-normal text-slate-400 ml-1.5">/ {totalCount} links</span>
         </div>
         <div className="text-[11px] text-slate-400 font-mono-num mt-1.5 truncate">
-          {overview.totalConnectionsCount} total sockets
+          {disconnectedCount > 0 ? `${disconnectedCount} down · ` : ''}
+          {overview.activeConnectionsCount} active sockets
         </div>
       </div>
 
-      {/* 6. Network Interface */}
+      {/* 6. Connection Status */}
       <div className="bg-[#0B1118] border border-[#1A2633] rounded-lg p-3.5 flex flex-col justify-between min-w-0">
         <div className="flex items-center justify-between gap-2 mb-2">
           <span className="text-[11px] font-medium text-slate-400 uppercase tracking-wider truncate">
-            Network Interface
+            Connection Status
           </span>
           <div className="p-1.5 rounded bg-[#101720] border border-[#1A2633] shrink-0">
             {getInterfaceIcon(selectedIfaceObj?.type)}
           </div>
         </div>
-        <div className="text-base font-bold text-slate-100 font-mono-num truncate" title={interfaceTitle}>
-          {interfaceTitle}
+        <div className="flex items-center gap-1.5 min-w-0">
+          {isConnected ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+          )}
+          <span
+            className={`text-base font-bold font-mono-num truncate ${
+              isConnected ? 'text-emerald-400' : 'text-rose-400'
+            }`}
+          >
+            {isConnected ? 'Connected' : 'Disconnected'}
+          </span>
         </div>
-        <div className="text-[11px] text-slate-400 font-mono-num mt-1.5 truncate" title={interfaceSubtitle}>
-          {interfaceSubtitle}
+        <div
+          className="text-[11px] text-slate-400 font-mono-num mt-1.5 truncate"
+          title={`${overview.selectedInterface === 'all' ? overview.activeInterface : overview.selectedInterface} · ${currentIp}`}
+        >
+          <span className="text-slate-200">
+            {overview.selectedInterface === 'all'
+              ? overview.activeInterface || 'N/A'
+              : overview.selectedInterface}
+          </span>
+          {' · '}
+          {currentIp}
         </div>
       </div>
     </div>

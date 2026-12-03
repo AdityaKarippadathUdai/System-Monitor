@@ -109,7 +109,13 @@ pub struct NetworkInterface {
     pub tx_packets: Option<u64>,
     pub rx_errors: Option<u64>,
     pub tx_errors: Option<u64>,
+    pub rx_dropped: Option<u64>,
+    pub tx_dropped: Option<u64>,
     pub packet_loss_percent: Option<f32>,
+    pub subnet_mask: Option<String>,
+    pub ip6_prefix: Option<u8>,
+    pub gateway: Option<String>,
+    pub dns_servers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

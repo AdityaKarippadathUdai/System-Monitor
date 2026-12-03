@@ -9,8 +9,12 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { BandwidthUnit, NetworkHistoryResponse, NetworkTimePeriod } from '../../types/system';
-import { formatBandwidthRate } from '../../utils/formatters';
+import { BandwidthUnit, NetworkHistoryResponse, NetworkTimePeriod } from '../../types/network';
+import {
+  convertBandwidthValue,
+  formatBandwidthConverted,
+  formatBandwidthRate,
+} from '../../utils/formatters';
 
 interface NetworkTrafficChartProps {
   history: NetworkHistoryResponse | null;
@@ -31,6 +35,8 @@ const PERIOD_OPTIONS: { value: NetworkTimePeriod; label: string }[] = [
   { value: '7d', label: '7d' },
 ];
 
+const UNIT_OPTIONS: BandwidthUnit[] = ['B/s', 'KB/s', 'MB/s', 'Bits/s', 'Mbps'];
+
 export const NetworkTrafficChart: React.FC<NetworkTrafficChartProps> = ({
   history,
   selectedPeriod,
@@ -43,16 +49,12 @@ export const NetworkTrafficChart: React.FC<NetworkTrafficChartProps> = ({
     const pts = history?.points ?? [];
     return pts.map((p) => ({
       ...p,
-      dlValue: unit === 'bits' ? p.downloadBytesSec * 8 : p.downloadBytesSec,
-      ulValue: unit === 'bits' ? p.uploadBytesSec * 8 : p.uploadBytesSec,
+      dlValue: convertBandwidthValue(p.downloadBytesSec, unit),
+      ulValue: convertBandwidthValue(p.uploadBytesSec, unit),
     }));
   }, [history?.points, unit]);
 
-  const formatAxisValue = (val: number) => {
-    if (!Number.isFinite(val) || val <= 0) return unit === 'bits' ? '0 bps' : '0 B/s';
-    const rawBytesPerSec = unit === 'bits' ? val / 8 : val;
-    return formatBandwidthRate(rawBytesPerSec, unit, 1);
-  };
+  const formatAxisValue = (val: number) => formatBandwidthConverted(val, unit, 1);
 
   return (
     <div className="bg-[#0B1118] border border-[#1A2633] rounded-lg p-4">
@@ -94,29 +96,25 @@ export const NetworkTrafficChart: React.FC<NetworkTrafficChartProps> = ({
             ))}
           </div>
 
-          <div className="inline-flex items-center bg-[#080B10] border border-[#1A2633] rounded p-0.5">
-            <button
-              type="button"
-              onClick={() => onUnitChange('bytes')}
-              className={`px-2 py-1 text-[11px] font-mono-num rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                unit === 'bytes'
-                  ? 'bg-[#162230] text-emerald-300 font-semibold'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Bytes/s
-            </button>
-            <button
-              type="button"
-              onClick={() => onUnitChange('bits')}
-              className={`px-2 py-1 text-[11px] font-mono-num rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                unit === 'bits'
-                  ? 'bg-[#162230] text-sky-300 font-semibold'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Bits/s
-            </button>
+          <div
+            className="inline-flex items-center bg-[#080B10] border border-[#1A2633] rounded p-0.5"
+            role="group"
+            aria-label="Bandwidth unit selector"
+          >
+            {UNIT_OPTIONS.map((unitOpt) => (
+              <button
+                key={unitOpt}
+                type="button"
+                onClick={() => onUnitChange(unitOpt)}
+                className={`px-2 py-1 text-[11px] font-mono-num rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  unit === unitOpt
+                    ? 'bg-[#162230] text-emerald-300 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {unitOpt}
+              </button>
+            ))}
           </div>
         </div>
       </div>
@@ -125,7 +123,8 @@ export const NetworkTrafficChart: React.FC<NetworkTrafficChartProps> = ({
       <div className="h-64 w-full">
         {chartData.length === 0 ? (
           <div className="h-full flex items-center justify-center text-xs text-slate-500 font-mono-num border border-dashed border-[#1A2633] rounded">
-            Collecting initial network samples for {selectedInterface === 'all' ? 'All Interfaces' : selectedInterface}...
+            Collecting initial network samples for{' '}
+            {selectedInterface === 'all' ? 'All Interfaces' : selectedInterface}...
           </div>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
@@ -151,7 +150,7 @@ export const NetworkTrafficChart: React.FC<NetworkTrafficChartProps> = ({
               />
               <YAxis
                 stroke="#475569"
-                width={68}
+                width={80}
                 tick={{ fill: '#64748B', fontSize: 10, fontFamily: 'monospace' }}
                 tickLine={false}
                 axisLine={{ stroke: '#1A2633' }}
@@ -215,13 +214,23 @@ export const NetworkTrafficChart: React.FC<NetworkTrafficChartProps> = ({
       {/* Footer Metadata Strip */}
       <div className="mt-3 pt-2.5 border-t border-[#141E28] flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 font-mono-num">
         <span>
-          Scope: <span className="text-slate-200">{selectedInterface === 'all' ? 'All Interfaces' : selectedInterface}</span>
+          Scope:{' '}
+          <span className="text-slate-200">
+            {selectedInterface === 'all' ? 'All Interfaces' : selectedInterface}
+          </span>
           {' · '}Window: <span className="text-slate-200">{selectedPeriod}</span>
+          {' · '}Unit: <span className="text-slate-200">{unit}</span>
           {' · '}Samples: <span className="text-slate-200">{chartData.length}</span>
         </span>
         <span>
-          Window Peak DL: <span className="text-emerald-400">{formatBandwidthRate(history?.peakDownloadBytesSec ?? 0, unit)}</span>
-          {' · '}Window Peak UL: <span className="text-sky-400">{formatBandwidthRate(history?.peakUploadBytesSec ?? 0, unit)}</span>
+          Window Peak DL:{' '}
+          <span className="text-emerald-400">
+            {formatBandwidthRate(history?.peakDownloadBytesSec ?? 0, unit)}
+          </span>
+          {' · '}Window Peak UL:{' '}
+          <span className="text-sky-400">
+            {formatBandwidthRate(history?.peakUploadBytesSec ?? 0, unit)}
+          </span>
         </span>
       </div>
     </div>

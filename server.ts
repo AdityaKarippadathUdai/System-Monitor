@@ -697,6 +697,36 @@ app.post('/api/network/interface', (req, res) => {
   res.json({ selectedInterface: active });
 });
 
+app.post('/api/network/virtual', (req, res) => {
+  const include = Boolean(req.body?.includeVirtual ?? true);
+  const enabled = hostNetworkMonitor.setIncludeVirtual(include);
+  res.json({ includeVirtual: enabled });
+});
+
+app.get('/api/network/statistics', async (req, res) => {
+  try {
+    const iface = req.query.iface ? String(req.query.iface) : undefined;
+    const stats = await hostNetworkMonitor.getNetworkStatistics(iface);
+    res.json(stats);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to compute network statistics' });
+  }
+});
+
+app.get('/api/network/interface/:name', async (req, res) => {
+  try {
+    const ifaceName = decodeURIComponent(req.params.name || '');
+    const period = String(req.query.period || '5m');
+    const details = await hostNetworkMonitor.getInterfaceDetails(ifaceName, period);
+    if (!details) {
+      return res.status(404).json({ error: `Network interface "${ifaceName}" not found` });
+    }
+    res.json(details);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to inspect interface details' });
+  }
+});
+
 app.get('/api/network/history', (req, res) => {
   const period = String(req.query.period || '5m');
   const iface = req.query.iface ? String(req.query.iface) : undefined;

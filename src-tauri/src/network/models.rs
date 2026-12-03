@@ -13,11 +13,47 @@ pub struct NetworkAttributionCapabilities {
     pub unreadable_process_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PeriodTrafficTotals {
+    pub downloaded_bytes: u64,
+    pub uploaded_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkStatistics {
+    pub interface_name: String,
+    pub total_bytes_rx: u64,
+    pub total_bytes_tx: u64,
+    pub session_bytes_rx: u64,
+    pub session_bytes_tx: u64,
+    pub total_packets_rx: Option<u64>,
+    pub total_packets_tx: Option<u64>,
+    pub rx_errors: Option<u64>,
+    pub tx_errors: Option<u64>,
+    pub rx_dropped: Option<u64>,
+    pub tx_dropped: Option<u64>,
+    pub packet_loss_percent: Option<f32>,
+    pub current_download_speed_bytes_sec: u64,
+    pub current_upload_speed_bytes_sec: u64,
+    pub peak_download_speed_bytes_sec: u64,
+    pub peak_upload_speed_bytes_sec: u64,
+    pub active_interfaces_count: usize,
+    pub disconnected_interfaces_count: usize,
+    pub total_interfaces_count: usize,
+    pub timestamp: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkTrafficOverview {
     pub selected_interface: String,
     pub active_interface: String,
+    pub include_virtual: bool,
+    pub connection_status: String,
+    pub current_ipv4: Option<String>,
+    pub current_ipv6: Option<String>,
     pub download_speed_bytes_sec: u64,
     pub upload_speed_bytes_sec: u64,
     pub peak_download_bytes_sec: u64,
@@ -26,11 +62,25 @@ pub struct NetworkTrafficOverview {
     pub total_uploaded_bytes: u64,
     pub session_downloaded_bytes: u64,
     pub session_uploaded_bytes: u64,
+    pub active_interfaces_count: usize,
+    pub disconnected_interfaces_count: usize,
+    pub total_interfaces_count: usize,
     pub active_connections_count: usize,
     pub total_connections_count: usize,
+    pub period_totals: std::collections::HashMap<String, PeriodTrafficTotals>,
+    pub statistics: NetworkStatistics,
     pub interfaces: Vec<NetworkInterface>,
     pub capabilities: NetworkAttributionCapabilities,
     pub timestamp: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkInterfaceDetails {
+    pub interface: NetworkInterface,
+    pub statistics: NetworkStatistics,
+    pub history: Vec<NetworkHistoryPoint>,
+    pub is_primary: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -22,7 +22,13 @@ export interface ServerNetworkInterface {
   txPackets: number | null;
   rxErrors: number | null;
   txErrors: number | null;
+  rxDropped: number | null;
+  txDropped: number | null;
   packetLossPercent: number | null;
+  subnetMask: string | null;
+  ip6Prefix: number | null;
+  gateway: string | null;
+  dnsServers: string[];
 }
 
 export interface ServerNetworkCapabilities {
@@ -32,6 +38,34 @@ export interface ServerNetworkCapabilities {
   platformMethod: string;
   limitationReason: string | null;
   unreadableProcessCount: number;
+}
+
+export interface ServerNetworkStatistics {
+  interfaceName: string;
+  totalBytesRx: number;
+  totalBytesTx: number;
+  sessionBytesRx: number;
+  sessionBytesTx: number;
+  totalPacketsRx: number | null;
+  totalPacketsTx: number | null;
+  rxErrors: number | null;
+  txErrors: number | null;
+  rxDropped: number | null;
+  txDropped: number | null;
+  packetLossPercent: number | null;
+  currentDownloadSpeedBytesSec: number;
+  currentUploadSpeedBytesSec: number;
+  peakDownloadSpeedBytesSec: number;
+  peakUploadSpeedBytesSec: number;
+  activeInterfacesCount: number;
+  disconnectedInterfacesCount: number;
+  totalInterfacesCount: number;
+  timestamp: number;
+}
+
+export interface ServerPeriodTrafficTotals {
+  downloadedBytes: number;
+  uploadedBytes: number;
 }
 
 export interface ServerNetworkConnection {
@@ -88,6 +122,10 @@ export interface ServerNetworkHistoryPoint {
 export interface ServerNetworkTrafficOverview {
   selectedInterface: string;
   activeInterface: string;
+  includeVirtual: boolean;
+  connectionStatus: 'Connected' | 'Disconnected';
+  currentIpv4: string | null;
+  currentIpv6: string | null;
   downloadSpeedBytesSec: number;
   uploadSpeedBytesSec: number;
   peakDownloadBytesSec: number;
@@ -96,8 +134,13 @@ export interface ServerNetworkTrafficOverview {
   totalUploadedBytes: number;
   sessionDownloadedBytes: number;
   sessionUploadedBytes: number;
+  activeInterfacesCount: number;
+  disconnectedInterfacesCount: number;
+  totalInterfacesCount: number;
   activeConnectionsCount: number;
   totalConnectionsCount: number;
+  periodTotals: Record<string, ServerPeriodTrafficTotals>;
+  statistics: ServerNetworkStatistics;
   interfaces: ServerNetworkInterface[];
   capabilities: ServerNetworkCapabilities;
   timestamp: number;
@@ -120,9 +163,11 @@ interface ProcNetDevRow {
   rxBytes: number;
   rxPackets: number;
   rxErrors: number;
+  rxDropped: number;
   txBytes: number;
   txPackets: number;
   txErrors: number;
+  txDropped: number;
 }
 
 const MAX_RAW_SAMPLES = 3600;
@@ -170,6 +215,12 @@ export function classifyNetworkInterface(iface: si.Systeminformation.NetworkInte
     return 'virtual';
   }
   return 'ethernet';
+}
+
+function isIncludedInAggregate(iface: ServerNetworkInterface, includeVirtual: boolean): boolean {
+  if (iface.type === 'loopback') return false;
+  if (!includeVirtual && iface.type === 'virtual') return false;
+  return true;
 }
 
 function isActiveState(state: string): boolean {
@@ -225,7 +276,6 @@ function parseHexEndpoint(raw: string, isV6: boolean): { address: string; port: 
       bytes.writeUInt32BE(chunk, i * 4);
     }
   }
-  // Format compact IPv6 or standard hex groups
   const groups: string[] = [];
   for (let i = 0; i < 16; i += 2) {
     groups.push(bytes.readUInt16BE(i).toString(16));
@@ -253,10 +303,22 @@ function mapLinuxTcpState(hex: string): string {
   }
 }
 
+function sumNullable(vals: Array<number | null>): number | null {
+  let has = false;
+  let total = 0;
+  for (const v of vals) {
+    if (v !== null && Number.isFinite(v)) {
+      has = true;
+      total += v;
+    }
+  }
+  return has ? total : null;
+}
+
 class HostNetworkMonitor {
   private selectedInterface = 'all';
-  private lastIfacePollMs = 0;
-  private prevIfaceBytes = new Map<string, { rx: number; tx: number }>();
+  private includeVirtual = true;
+  private prevIfaceSample = new Map<string, { rx: number; tx: number; perfMs: number }>();
   private sessionIface = new Map<
     string,
     { lastRx: number | null; lastTx: number | null; sessionRx: number; sessionTx: number; peakRx: number; peakTx: number }
@@ -270,8 +332,11 @@ class HostNetworkMonitor {
   private lastFlushMs = Date.now();
   private dirty = false;
 
+  private cachedInterfaces: ServerNetworkInterface[] = [];
+  private cachedActiveInterface = 'N/A';
   private cachedConnections: ServerNetworkConnection[] = [];
   private cachedProcesses: ServerProcessNetworkUsage[] = [];
+  private cachedStatistics: ServerNetworkStatistics | null = null;
   private cachedCapabilities: ServerNetworkCapabilities = {
     level: 'connections_only',
     perProcessBytesSupported: false,
@@ -324,6 +389,15 @@ class HostNetworkMonitor {
     return this.selectedInterface;
   }
 
+  public setIncludeVirtual(include: boolean): boolean {
+    this.includeVirtual = Boolean(include);
+    return this.includeVirtual;
+  }
+
+  public getIncludeVirtual(): boolean {
+    return this.includeVirtual;
+  }
+
   private async readLinuxProcNetDev(): Promise<Map<string, ProcNetDevRow>> {
     const map = new Map<string, ProcNetDevRow>();
     if (os.platform() !== 'linux') return map;
@@ -338,14 +412,16 @@ class HostNetworkMonitor {
           .trim()
           .split(/\s+/)
           .map(Number);
-        if (cols.length >= 11 && Number.isFinite(cols[0]) && Number.isFinite(cols[8])) {
+        if (cols.length >= 12 && Number.isFinite(cols[0]) && Number.isFinite(cols[8])) {
           map.set(name, {
             rxBytes: cols[0],
             rxPackets: cols[1],
             rxErrors: cols[2],
+            rxDropped: cols[3],
             txBytes: cols[8],
             txPackets: cols[9],
             txErrors: cols[10],
+            txDropped: cols[11],
           });
         }
       }
@@ -355,27 +431,79 @@ class HostNetworkMonitor {
     return map;
   }
 
-  private async readLinuxSysClassNet(name: string): Promise<{ speedMbps: number | null; mtu: number | null; isUp: boolean | null }> {
+  private async readLinuxGateways(): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    if (os.platform() !== 'linux') return map;
+    try {
+      const content = await fs.readFile('/proc/net/route', 'utf8');
+      for (const line of content.split('\n').slice(1)) {
+        const cols = line.trim().split(/\s+/);
+        if (cols.length < 4) continue;
+        const [iface, destHex, gwHex] = cols;
+        if (destHex === '00000000' && gwHex !== '00000000' && gwHex.length === 8) {
+          const val = parseInt(gwHex, 16);
+          if (Number.isFinite(val)) {
+            const buf = Buffer.allocUnsafe(4);
+            if (os.endianness() === 'LE') buf.writeUInt32LE(val >>> 0, 0);
+            else buf.writeUInt32BE(val >>> 0, 0);
+            if (!map.has(iface)) {
+              map.set(iface, `${buf[0]}.${buf[1]}.${buf[2]}.${buf[3]}`);
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return map;
+  }
+
+  private async readLinuxDnsServers(): Promise<string[]> {
+    if (os.platform() !== 'linux') return [];
+    try {
+      const content = await fs.readFile('/etc/resolv.conf', 'utf8');
+      const servers: string[] = [];
+      for (const line of content.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+        const parts = trimmed.split(/\s+/);
+        if (parts[0] === 'nameserver' && parts[1] && !servers.includes(parts[1])) {
+          servers.push(parts[1]);
+        }
+      }
+      return servers;
+    } catch {
+      return [];
+    }
+  }
+
+  private async readLinuxSysClassNet(
+    name: string
+  ): Promise<{ speedMbps: number | null; mtu: number | null; isUp: boolean | null; rxDropped: number | null; txDropped: number | null }> {
     const base = `/sys/class/net/${name}`;
-    const readNum = async (p: string): Promise<number | null> => {
+    const readNum = async (p: string, allowZero = false): Promise<number | null> => {
       try {
         const s = (await fs.readFile(p, 'utf8')).trim();
         const n = Number(s);
-        return Number.isFinite(n) && n > 0 ? n : null;
+        return Number.isFinite(n) && (allowZero ? n >= 0 : n > 0) ? n : null;
       } catch {
         return null;
       }
     };
-    const [speed, mtu, operstate] = await Promise.all([
+    const [speed, mtu, operstate, rxDrop, txDrop] = await Promise.all([
       readNum(`${base}/speed`),
       readNum(`${base}/mtu`),
       fs.readFile(`${base}/operstate`, 'utf8').then((s) => s.trim().toLowerCase()).catch(() => ''),
+      readNum(`${base}/statistics/rx_dropped`, true),
+      readNum(`${base}/statistics/tx_dropped`, true),
     ]);
     const isUp = operstate ? operstate === 'up' || (name === 'lo' && operstate === 'unknown') : null;
     return {
       speedMbps: speed && speed < 1_000_000 ? speed : null,
       mtu,
       isUp,
+      rxDropped: rxDrop,
+      txDropped: txDrop,
     };
   }
 
@@ -387,22 +515,26 @@ class HostNetworkMonitor {
     totalDownloaded: number;
     totalUploaded: number;
   }> {
-    const nowMs = performance.now();
-    const elapsedSecs = this.lastIfacePollMs > 0 ? Math.max(0.05, (nowMs - this.lastIfacePollMs) / 1000) : 1;
-    this.lastIfacePollMs = nowMs;
+    const perfNow = performance.now();
+    const osIfaces = os.networkInterfaces();
 
-    const [netIfacesRaw, procDevMap, siStatsRaw] = await Promise.all([
+    const [netIfacesRaw, procDevMap, gateways, dnsServers, siStatsRaw] = await Promise.all([
       si.networkInterfaces().catch(() => []),
       this.readLinuxProcNetDev(),
+      this.readLinuxGateways(),
+      this.readLinuxDnsServers(),
       os.platform() === 'linux' ? Promise.resolve([]) : si.networkStats('*').catch(() => []),
     ]);
 
     const netIfaces = Array.isArray(netIfacesRaw) ? netIfacesRaw : [netIfacesRaw].filter(Boolean);
     const siStats = Array.isArray(siStatsRaw) ? siStatsRaw : [siStatsRaw].filter(Boolean);
 
+    const seenNames = new Set<string>();
+
     const mapped: ServerNetworkInterface[] = await Promise.all(
       netIfaces.map(async (iface) => {
         const name = iface.iface;
+        seenNames.add(name);
         const type = classifyNetworkInterface(iface);
         const procRow = procDevMap.get(name);
         const siStat = siStats.find((s) => s.iface === name);
@@ -410,46 +542,64 @@ class HostNetworkMonitor {
         const rxTotal = procRow ? procRow.rxBytes : siStat?.rx_bytes || 0;
         const txTotal = procRow ? procRow.txBytes : siStat?.tx_bytes || 0;
 
+        const sysMeta =
+          os.platform() === 'linux'
+            ? await this.readLinuxSysClassNet(name)
+            : { speedMbps: null, mtu: null, isUp: null, rxDropped: null, txDropped: null };
+        const isUp = sysMeta.isUp !== null ? sysMeta.isUp : iface.operstate === 'up' || Boolean(iface.ip4);
+
         let rxSpeed = 0;
         let txSpeed = 0;
+        const prev = this.prevIfaceSample.get(name);
         if (procRow) {
-          const prev = this.prevIfaceBytes.get(name);
-          if (prev && this.lastIfacePollMs > 0) {
-            const drx = rxTotal >= prev.rx ? rxTotal - prev.rx : 0;
-            const dtx = txTotal >= prev.tx ? txTotal - prev.tx : 0;
-            rxSpeed = Math.round(drx / elapsedSecs);
-            txSpeed = Math.round(dtx / elapsedSecs);
+          if (prev) {
+            const elapsedSecs = (perfNow - prev.perfMs) / 1000;
+            if (isUp && elapsedSecs >= 0.05 && elapsedSecs <= 60) {
+              const drx = rxTotal >= prev.rx ? rxTotal - prev.rx : 0;
+              const dtx = txTotal >= prev.tx ? txTotal - prev.tx : 0;
+              rxSpeed = Math.round(drx / elapsedSecs);
+              txSpeed = Math.round(dtx / elapsedSecs);
+            }
           }
-          this.prevIfaceBytes.set(name, { rx: rxTotal, tx: txTotal });
+          this.prevIfaceSample.set(name, { rx: rxTotal, tx: txTotal, perfMs: perfNow });
         } else {
-          rxSpeed = Math.max(0, Math.round(siStat?.rx_sec || 0));
-          txSpeed = Math.max(0, Math.round(siStat?.tx_sec || 0));
+          rxSpeed = isUp ? Math.max(0, Math.round(siStat?.rx_sec || 0)) : 0;
+          txSpeed = isUp ? Math.max(0, Math.round(siStat?.tx_sec || 0)) : 0;
         }
 
-        const sysMeta = os.platform() === 'linux' ? await this.readLinuxSysClassNet(name) : { speedMbps: null, mtu: null, isUp: null };
-        const speedMbps =
-          iface.speed && iface.speed > 0 ? Math.round(iface.speed) : sysMeta.speedMbps;
+        const speedMbps = iface.speed && iface.speed > 0 ? Math.round(iface.speed) : sysMeta.speedMbps;
         const mtu = Number.isFinite(iface.mtu) && iface.mtu > 0 ? iface.mtu : sysMeta.mtu;
-        const isUp = sysMeta.isUp !== null ? sysMeta.isUp : iface.operstate === 'up' || Boolean(iface.ip4);
 
         const rxPackets = procRow ? procRow.rxPackets : null;
         const txPackets = procRow ? procRow.txPackets : null;
         const rxErrors = procRow ? procRow.rxErrors : siStat?.rx_errors ?? null;
         const txErrors = procRow ? procRow.txErrors : siStat?.tx_errors ?? null;
+        const rxDropped = procRow ? procRow.rxDropped : sysMeta.rxDropped;
+        const txDropped = procRow ? procRow.txDropped : sysMeta.txDropped;
 
         let packetLossPercent: number | null = null;
-        if (rxPackets !== null && txPackets !== null && rxErrors !== null && txErrors !== null) {
+        if (rxPackets !== null && txPackets !== null) {
           const tot = rxPackets + txPackets;
-          const errs = rxErrors + txErrors;
-          packetLossPercent = tot > 0 ? parseFloat(((errs / tot) * 100).toFixed(2)) : 0;
+          const issues = (rxErrors || 0) + (txErrors || 0) + (rxDropped || 0) + (txDropped || 0);
+          packetLossPercent = tot > 0 ? parseFloat(((issues / tot) * 100).toFixed(2)) : 0;
+        }
+
+        const nodeAddrs = osIfaces[name] || [];
+        const nodeV4 = nodeAddrs.find((a) => a.family === 'IPv4');
+        const nodeV6 = nodeAddrs.find((a) => a.family === 'IPv6' && !a.address.startsWith('fe80:')) || nodeAddrs.find((a) => a.family === 'IPv6');
+        let ip6Prefix: number | null = null;
+        if (nodeV6?.cidr) {
+          const parts = nodeV6.cidr.split('/');
+          const parsedPfx = Number(parts[1]);
+          if (Number.isFinite(parsedPfx)) ip6Prefix = parsedPfx;
         }
 
         return {
           name,
           displayName: iface.ifaceName || name,
           type,
-          ip4: iface.ip4 || null,
-          ip6: iface.ip6 || null,
+          ip4: iface.ip4 || nodeV4?.address || null,
+          ip6: iface.ip6 || nodeV6?.address || null,
           mac: iface.mac && iface.mac !== '00:00:00:00:00:00' ? iface.mac.toUpperCase() : null,
           isUp,
           speedMbps,
@@ -462,10 +612,21 @@ class HostNetworkMonitor {
           txPackets,
           rxErrors,
           txErrors,
+          rxDropped,
+          txDropped,
           packetLossPercent,
+          subnetMask: iface.ip4subnet || nodeV4?.netmask || null,
+          ip6Prefix,
+          gateway: gateways.get(name) || null,
+          dnsServers: isUp && type !== 'loopback' ? dnsServers : [],
         };
       })
     );
+
+    // Prune disappeared interfaces from rate cache cleanly
+    for (const key of Array.from(this.prevIfaceSample.keys())) {
+      if (!seenNames.has(key)) this.prevIfaceSample.delete(key);
+    }
 
     mapped.sort((a, b) => {
       const score = (i: ServerNetworkInterface) => (i.isUp && i.type !== 'loopback' ? 0 : i.isUp ? 1 : 2);
@@ -478,7 +639,7 @@ class HostNetworkMonitor {
     let totalUploaded = 0;
 
     for (const iface of mapped) {
-      if (iface.type !== 'loopback') {
+      if (isIncludedInAggregate(iface, this.includeVirtual)) {
         totalDownloadSpeed += iface.rxSpeedBytesSec;
         totalUploadSpeed += iface.txSpeedBytesSec;
         totalDownloaded += iface.rxBytesTotal;
@@ -489,15 +650,80 @@ class HostNetworkMonitor {
     const activeIf =
       mapped.find((i) => i.isUp && i.type !== 'loopback' && i.ip4) ||
       mapped.find((i) => i.isUp && i.type !== 'loopback') ||
+      mapped.find((i) => i.type !== 'loopback') ||
       mapped[0];
+
+    this.cachedInterfaces = mapped;
+    this.cachedActiveInterface = activeIf ? activeIf.name : 'N/A';
 
     return {
       interfaces: mapped,
-      activeInterface: activeIf ? activeIf.name : 'N/A',
+      activeInterface: this.cachedActiveInterface,
       totalDownloadSpeed,
       totalUploadSpeed,
       totalDownloaded,
       totalUploaded,
+    };
+  }
+
+  private buildStatistics(
+    interfaces: ServerNetworkInterface[],
+    selectedInterface: string,
+    dlSpeed: number,
+    ulSpeed: number,
+    peakDl: number,
+    peakUl: number,
+    totalDl: number,
+    totalUl: number,
+    sessionDl: number,
+    sessionUl: number,
+    timestampMs: number
+  ): ServerNetworkStatistics {
+    const aggregatePool = interfaces.filter((i) => isIncludedInAggregate(i, this.includeVirtual));
+    const scoped =
+      selectedInterface === 'all'
+        ? aggregatePool
+        : interfaces.filter((i) => i.name === selectedInterface);
+
+    const activeInterfacesCount = aggregatePool.filter((i) => i.isUp).length;
+    const totalInterfacesCount = aggregatePool.length;
+    const disconnectedInterfacesCount = Math.max(0, totalInterfacesCount - activeInterfacesCount);
+
+    const totalPacketsRx = sumNullable(scoped.map((i) => i.rxPackets));
+    const totalPacketsTx = sumNullable(scoped.map((i) => i.txPackets));
+    const rxErrors = sumNullable(scoped.map((i) => i.rxErrors));
+    const txErrors = sumNullable(scoped.map((i) => i.txErrors));
+    const rxDropped = sumNullable(scoped.map((i) => i.rxDropped));
+    const txDropped = sumNullable(scoped.map((i) => i.txDropped));
+
+    let packetLossPercent: number | null = null;
+    if (totalPacketsRx !== null && totalPacketsTx !== null) {
+      const tot = totalPacketsRx + totalPacketsTx;
+      const issues = (rxErrors || 0) + (txErrors || 0) + (rxDropped || 0) + (txDropped || 0);
+      packetLossPercent = tot > 0 ? parseFloat(((issues / tot) * 100).toFixed(2)) : 0;
+    }
+
+    return {
+      interfaceName: selectedInterface,
+      totalBytesRx: totalDl,
+      totalBytesTx: totalUl,
+      sessionBytesRx: sessionDl,
+      sessionBytesTx: sessionUl,
+      totalPacketsRx,
+      totalPacketsTx,
+      rxErrors,
+      txErrors,
+      rxDropped,
+      txDropped,
+      packetLossPercent,
+      currentDownloadSpeedBytesSec: dlSpeed,
+      currentUploadSpeedBytesSec: ulSpeed,
+      peakDownloadSpeedBytesSec: peakDl,
+      peakUploadSpeedBytesSec: peakUl,
+      activeInterfacesCount,
+      disconnectedInterfacesCount,
+      totalInterfacesCount,
+      timestamp: timestampMs,
     };
   }
 
@@ -537,7 +763,7 @@ class HostNetworkMonitor {
       acc.peakTx = Math.max(acc.peakTx, iface.txSpeedBytesSec);
       deltas.set(iface.name, { drx, dtx });
 
-      if (iface.type !== 'loopback') {
+      if (isIncludedInAggregate(iface, this.includeVirtual)) {
         allRxSpeed += iface.rxSpeedBytesSec;
         allTxSpeed += iface.txSpeedBytesSec;
         allRxTotal += iface.rxBytesTotal;
@@ -553,7 +779,7 @@ class HostNetworkMonitor {
     this.allPeakTx = Math.max(this.allPeakTx, allTxSpeed);
 
     let effectiveIface = this.selectedInterface;
-    let target = effectiveIface !== 'all' ? interfaces.find((i) => i.name === effectiveIface) : undefined;
+    const target = effectiveIface !== 'all' ? interfaces.find((i) => i.name === effectiveIface) : undefined;
     if (effectiveIface !== 'all' && !target) {
       this.selectedInterface = 'all';
       effectiveIface = 'all';
@@ -561,21 +787,54 @@ class HostNetworkMonitor {
 
     const dlSpeed = target ? target.rxSpeedBytesSec : allRxSpeed;
     const ulSpeed = target ? target.txSpeedBytesSec : allTxSpeed;
-    const accTarget = target ? this.sessionIface.get(target.name) : undefined;
-    const delta = target ? deltas.get(target.name) || { drx: 0, dtx: 0 } : { drx: allDeltaRx, dtx: allDeltaTx };
+    const peakDl = target ? this.sessionIface.get(target.name)?.peakRx || 0 : this.allPeakRx;
+    const peakUl = target ? this.sessionIface.get(target.name)?.peakTx || 0 : this.allPeakTx;
+    const totalDl = target ? target.rxBytesTotal : allRxTotal;
+    const totalUl = target ? target.txBytesTotal : allTxTotal;
+    const sessionDl = target ? this.sessionIface.get(target.name)?.sessionRx || 0 : allSessionRx;
+    const sessionUl = target ? this.sessionIface.get(target.name)?.sessionTx || 0 : allSessionTx;
 
-    this.recordHistorySample(effectiveIface, timestampMs, dlSpeed, ulSpeed, delta.drx, delta.dtx, activeConns);
+    // Record "all" aggregate AND every individual interface history cleanly (no duplicates)
+    this.recordHistorySample('all', timestampMs, allRxSpeed, allTxSpeed, allDeltaRx, allDeltaTx, activeConns);
+    for (const iface of interfaces) {
+      const d = deltas.get(iface.name) || { drx: 0, dtx: 0 };
+      this.recordHistorySample(
+        iface.name,
+        timestampMs,
+        iface.rxSpeedBytesSec,
+        iface.txSpeedBytesSec,
+        d.drx,
+        d.dtx,
+        activeConns
+      );
+    }
+
+    const statistics = this.buildStatistics(
+      interfaces,
+      effectiveIface,
+      dlSpeed,
+      ulSpeed,
+      peakDl,
+      peakUl,
+      totalDl,
+      totalUl,
+      sessionDl,
+      sessionUl,
+      timestampMs
+    );
+    this.cachedStatistics = statistics;
 
     return {
       selectedInterface: effectiveIface,
       downloadSpeedBytesSec: dlSpeed,
       uploadSpeedBytesSec: ulSpeed,
-      peakDownloadBytesSec: accTarget ? accTarget.peakRx : this.allPeakRx,
-      peakUploadBytesSec: accTarget ? accTarget.peakTx : this.allPeakTx,
-      totalDownloadedBytes: target ? target.rxBytesTotal : allRxTotal,
-      totalUploadedBytes: target ? target.txBytesTotal : allTxTotal,
-      sessionDownloadedBytes: accTarget ? accTarget.sessionRx : allSessionRx,
-      sessionUploadedBytes: accTarget ? accTarget.sessionTx : allSessionTx,
+      peakDownloadBytesSec: peakDl,
+      peakUploadBytesSec: peakUl,
+      totalDownloadedBytes: totalDl,
+      totalUploadedBytes: totalUl,
+      sessionDownloadedBytes: sessionDl,
+      sessionUploadedBytes: sessionUl,
+      statistics,
     };
   }
 
@@ -627,7 +886,7 @@ class HostNetworkMonitor {
     maxLen: number,
     cutoffMs: number
   ) {
-    const existing = buckets.slice(-16).find((b) => b.bucketTsMs === bucketTsMs && b.interfaceName === interfaceName);
+    const existing = buckets.slice(-32).find((b) => b.bucketTsMs === bucketTsMs && b.interfaceName === interfaceName);
     if (existing) {
       existing.sampleCount += 1;
       existing.sumDlSpeed += dlSpeed;
@@ -653,7 +912,7 @@ class HostNetworkMonitor {
       const filtered = buckets.filter((b) => b.bucketTsMs >= cutoffMs);
       if (filtered.length !== buckets.length) {
         buckets.length = 0;
-        buckets.push(...filtered.slice(-maxLen * 4));
+        buckets.push(...filtered.slice(-maxLen * 6));
       }
     }
   }
@@ -763,13 +1022,12 @@ class HostNetworkMonitor {
               });
             }
           } catch {
-            // file may not exist (e.g. ipv6 disabled)
+            // file may not exist
           }
         })
       );
     }
 
-    // Fallback to systeminformation socket inspection if /proc/net produced nothing (Windows / macOS)
     if (connections.length === 0) {
       const siConns = await si.networkConnections().catch(() => []);
       connections = (Array.isArray(siConns) ? siConns : []).map((c, idx) => {
@@ -888,6 +1146,18 @@ class HostNetworkMonitor {
     return { connections, processes, capabilities };
   }
 
+  private computePeriodTotals(iface: string): Record<string, ServerPeriodTrafficTotals> {
+    const out: Record<string, ServerPeriodTrafficTotals> = {};
+    for (const period of ['5m', '30m', '1h', '24h', '7d']) {
+      const h = this.getHistory(period, iface);
+      out[period] = {
+        downloadedBytes: h.totalDownloadedBytes,
+        uploadedBytes: h.totalUploadedBytes,
+      };
+    }
+    return out;
+  }
+
   public async getNetworkOverview(): Promise<ServerNetworkTrafficOverview> {
     const nowMs = Date.now();
     const [ifaceData, sockData] = await Promise.all([
@@ -898,9 +1168,24 @@ class HostNetworkMonitor {
     const activeConns = sockData.connections.filter((c) => isActiveState(c.state)).length;
     const agg = this.updateTrafficAggregation(ifaceData.interfaces, nowMs, activeConns);
 
+    const scopedIface =
+      agg.selectedInterface === 'all'
+        ? ifaceData.interfaces.find((i) => i.name === ifaceData.activeInterface) ||
+          ifaceData.interfaces.find((i) => i.isUp && isIncludedInAggregate(i, this.includeVirtual))
+        : ifaceData.interfaces.find((i) => i.name === agg.selectedInterface);
+
+    const isConnected =
+      agg.selectedInterface === 'all'
+        ? agg.statistics.activeInterfacesCount > 0
+        : Boolean(scopedIface?.isUp);
+
     return {
       selectedInterface: agg.selectedInterface,
       activeInterface: ifaceData.activeInterface,
+      includeVirtual: this.includeVirtual,
+      connectionStatus: isConnected ? 'Connected' : 'Disconnected',
+      currentIpv4: scopedIface?.ip4 || null,
+      currentIpv6: scopedIface?.ip6 || null,
       downloadSpeedBytesSec: agg.downloadSpeedBytesSec,
       uploadSpeedBytesSec: agg.uploadSpeedBytesSec,
       peakDownloadBytesSec: agg.peakDownloadBytesSec,
@@ -909,20 +1194,78 @@ class HostNetworkMonitor {
       totalUploadedBytes: agg.totalUploadedBytes,
       sessionDownloadedBytes: agg.sessionDownloadedBytes,
       sessionUploadedBytes: agg.sessionUploadedBytes,
+      activeInterfacesCount: agg.statistics.activeInterfacesCount,
+      disconnectedInterfacesCount: agg.statistics.disconnectedInterfacesCount,
+      totalInterfacesCount: agg.statistics.totalInterfacesCount,
       activeConnectionsCount: activeConns,
       totalConnectionsCount: sockData.connections.length,
+      periodTotals: this.computePeriodTotals(agg.selectedInterface),
+      statistics: agg.statistics,
       interfaces: ifaceData.interfaces,
       capabilities: sockData.capabilities,
       timestamp: nowMs,
     };
   }
 
-  public async getProcessDetails(pid: number) {
-    if (this.cachedConnections.length === 0) {
-      await this.collectSocketsAndProcesses();
-    } else {
-      await this.collectSocketsAndProcesses();
+  public async getNetworkStatistics(ifaceParam?: string): Promise<ServerNetworkStatistics> {
+    const target = ifaceParam?.trim() || this.selectedInterface;
+    if (this.cachedInterfaces.length === 0 || !this.cachedStatistics) {
+      await this.getNetworkOverview();
     }
+    if (target === 'all' && this.cachedStatistics) {
+      return this.cachedStatistics;
+    }
+    const iface = this.cachedInterfaces.find((i) => i.name === target);
+    if (!iface) {
+      return (await this.getNetworkOverview()).statistics;
+    }
+    const acc = this.sessionIface.get(iface.name);
+    return this.buildStatistics(
+      this.cachedInterfaces,
+      iface.name,
+      iface.rxSpeedBytesSec,
+      iface.txSpeedBytesSec,
+      acc?.peakRx || iface.rxSpeedBytesSec,
+      acc?.peakTx || iface.txSpeedBytesSec,
+      iface.rxBytesTotal,
+      iface.txBytesTotal,
+      acc?.sessionRx || 0,
+      acc?.sessionTx || 0,
+      Date.now()
+    );
+  }
+
+  public async getInterfaceDetails(name: string, period = '5m') {
+    if (this.cachedInterfaces.length === 0) {
+      await this.collectInterfaces();
+    }
+    const iface = this.cachedInterfaces.find((i) => i.name === name);
+    if (!iface) return null;
+    const acc = this.sessionIface.get(iface.name);
+    const statistics = this.buildStatistics(
+      this.cachedInterfaces,
+      iface.name,
+      iface.rxSpeedBytesSec,
+      iface.txSpeedBytesSec,
+      acc?.peakRx || iface.rxSpeedBytesSec,
+      acc?.peakTx || iface.txSpeedBytesSec,
+      iface.rxBytesTotal,
+      iface.txBytesTotal,
+      acc?.sessionRx || 0,
+      acc?.sessionTx || 0,
+      Date.now()
+    );
+    const hist = this.getHistory(period, iface.name);
+    return {
+      interface: iface,
+      statistics,
+      history: hist.points,
+      isPrimary: iface.name === this.cachedActiveInterface,
+    };
+  }
+
+  public async getProcessDetails(pid: number) {
+    await this.collectSocketsAndProcesses();
 
     const usage =
       this.cachedProcesses.find((p) => p.pid === pid) || {

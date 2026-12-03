@@ -211,6 +211,96 @@ impl NetworkHistoryStore {
         }
     }
 
+    /// Records per-interface raw + rollup samples so Interface Details always has historical traffic
+    /// regardless of the currently selected dashboard scope.
+    pub fn record_interface_sample(
+        &mut self,
+        interface_name: &str,
+        timestamp_ms: u64,
+        download_speed: u64,
+        upload_speed: u64,
+        delta_rx: u64,
+        delta_tx: u64,
+        active_connections: usize,
+    ) {
+        let point = NetworkHistoryPoint {
+            timestamp: timestamp_ms,
+            time_label: format_ts_label(timestamp_ms, false),
+            download_bytes_sec: download_speed,
+            upload_bytes_sec: upload_speed,
+            peak_download_bytes_sec: download_speed,
+            peak_upload_bytes_sec: upload_speed,
+            downloaded_delta_bytes: delta_rx,
+            uploaded_delta_bytes: delta_tx,
+            active_connections,
+        };
+
+        let ring = self
+            .raw_by_iface
+            .entry(interface_name.to_string())
+            .or_default();
+        ring.push_back(point);
+        while ring.len() > MAX_RAW_SAMPLES {
+            ring.pop_front();
+        }
+
+        let bucket_1m_ts = (timestamp_ms / 60_000) * 60_000;
+        Self::upsert_bucket(
+            &mut self.buckets_1m,
+            bucket_1m_ts,
+            interface_name,
+            download_speed,
+            upload_speed,
+            delta_rx,
+            delta_tx,
+            active_connections,
+            MAX_1M_BUCKETS,
+            timestamp_ms.saturating_sub(24 * 3600 * 1000),
+        );
+
+        let bucket_15m_ts = (timestamp_ms / 900_000) * 900_000;
+        Self::upsert_bucket(
+            &mut self.buckets_15m,
+            bucket_15m_ts,
+            interface_name,
+            download_speed,
+            upload_speed,
+            delta_rx,
+            delta_tx,
+            active_connections,
+            MAX_15M_BUCKETS,
+            timestamp_ms.saturating_sub(7 * 24 * 3600 * 1000),
+        );
+    }
+
+    pub fn compute_period_totals(
+        &self,
+        interface_name: &str,
+        now_ms: u64,
+    ) -> HashMap<String, super::models::PeriodTrafficTotals> {
+        let mut out = HashMap::new();
+        for period in ["5m", "30m", "1h", "24h", "7d"] {
+            let resp = self.query_history(period, interface_name, now_ms, &[]);
+            out.insert(
+                period.to_string(),
+                super::models::PeriodTrafficTotals {
+                    downloaded_bytes: resp.total_downloaded_bytes,
+                    uploaded_bytes: resp.total_uploaded_bytes,
+                },
+            );
+        }
+        out
+    }
+
+    pub fn get_interface_history(
+        &self,
+        interface_name: &str,
+        period: &str,
+        now_ms: u64,
+    ) -> Vec<NetworkHistoryPoint> {
+        self.query_history(period, interface_name, now_ms, &[]).points
+    }
+
     pub fn flush_to_disk(&mut self) {
         if !self.dirty {
             return;

@@ -24,8 +24,8 @@ use desktop::DesktopManager;
 use gaming::GamingManager;
 use models::{KillResult, NetworkInterface, PingResult, ProcessInfo, SystemOverview};
 use network::models::{
-    NetworkConnection, NetworkHistoryResponse, NetworkTrafficOverview, ProcessNetworkDetails,
-    ProcessNetworkUsage,
+    NetworkConnection, NetworkHistoryResponse, NetworkInterfaceDetails, NetworkStatistics,
+    NetworkTrafficOverview, ProcessNetworkDetails, ProcessNetworkUsage,
 };
 use shortcuts::GlobalShortcutManager;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -152,6 +152,34 @@ async fn get_process_network_details(
 #[tauri::command]
 fn set_network_interface(interface_name: String, state: State<'_, AppState>) -> String {
     state.engine.set_network_interface(interface_name)
+}
+
+#[tauri::command]
+fn set_include_virtual_interfaces(include: bool, state: State<'_, AppState>) -> bool {
+    state.engine.set_include_virtual_interfaces(include)
+}
+
+#[tauri::command]
+async fn get_network_statistics(
+    interface_name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<NetworkStatistics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_network_statistics(interface_name))
+        .await
+        .map_err(|e| format!("Failed to read network statistics: {}", e))
+}
+
+#[tauri::command]
+async fn get_network_interface_details(
+    interface_name: String,
+    period: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Option<NetworkInterfaceDetails>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_network_interface_details(interface_name, period))
+        .await
+        .map_err(|e| format!("Failed to read network interface details: {}", e))
 }
 
 #[tauri::command]
@@ -707,6 +735,9 @@ fn main() {
             get_network_connections,
             get_process_network_details,
             set_network_interface,
+            set_include_virtual_interfaces,
+            get_network_statistics,
+            get_network_interface_details,
             get_network_history,
             ping_target,
             get_desktop_state,

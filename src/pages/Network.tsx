@@ -1,13 +1,24 @@
 import React, { useEffect } from 'react';
-import { RefreshCw, Network as NetworkIcon, SlidersHorizontal, AlertCircle } from 'lucide-react';
-import { useNetworkStore } from '../store/networkStore';
+import {
+  RefreshCw,
+  Network as NetworkIcon,
+  SlidersHorizontal,
+  AlertCircle,
+  Pause,
+  Play,
+  Eye,
+  EyeOff,
+} from 'lucide-react';
+import { useNetworkStore } from '../stores/network-store';
 import { systemMonitorService } from '../services/systemMonitor';
 import { NetworkOverviewCards } from '../components/network/NetworkOverviewCards';
 import { NetworkTrafficChart } from '../components/network/NetworkTrafficChart';
+import { NetworkStatistics } from '../components/network/NetworkStatistics';
 import { ApplicationNetworkTable } from '../components/network/ApplicationNetworkTable';
 import { ApplicationDetailsView } from '../components/network/ApplicationDetailsView';
 import { NetworkConnectionsTable } from '../components/network/NetworkConnectionsTable';
 import { NetworkInterfacesPanel } from '../components/network/NetworkInterfacesPanel';
+import { NetworkInterfaceDetails } from '../components/network/NetworkInterfaceDetails';
 import { NetworkHistoryAnalytics } from '../components/network/NetworkHistoryAnalytics';
 
 const INTERVAL_OPTIONS = [
@@ -15,6 +26,7 @@ const INTERVAL_OPTIONS = [
   { label: '1s', value: 1000 },
   { label: '2s', value: 2000 },
   { label: '5s', value: 5000 },
+  { label: '10s', value: 10000 },
 ];
 
 export const NetworkPage: React.FC = () => {
@@ -24,30 +36,43 @@ export const NetworkPage: React.FC = () => {
     connections,
     history,
     selectedInterface,
+    includeVirtual,
     selectedPeriod,
     analyticsPeriod,
+    trackingPeriod,
     bandwidthUnit,
     monitorIntervalMs,
+    autoRefresh,
     selectedPid,
     selectedAppDetails,
+    inspectedInterfaceName,
+    selectedInterfaceDetails,
+    interfaceDetailsPeriod,
     isLoading,
     isRefreshingProcesses,
     isRefreshingConnections,
     isLoadingDetails,
+    isLoadingInterfaceDetails,
     error,
     lastUpdated,
     setSelectedInterface,
+    setIncludeVirtual,
     setSelectedPeriod,
     setAnalyticsPeriod,
+    setTrackingPeriod,
     setBandwidthUnit,
     setMonitorIntervalMs,
+    setAutoRefresh,
     selectApplication,
+    inspectInterface,
+    setInterfaceDetailsPeriod,
     applyStreamPayload,
     refreshAll,
     refreshProcesses,
     refreshConnections,
     refreshHistory,
     refreshSelectedAppDetails,
+    refreshSelectedInterfaceDetails,
   } = useNetworkStore();
 
   useEffect(() => {
@@ -57,10 +82,14 @@ export const NetworkPage: React.FC = () => {
     let historyTimer: number | null = null;
 
     const startMonitoring = async () => {
-      await systemMonitorService.setNetworkMonitoringActive(true, monitorIntervalMs);
-      await refreshAll();
-
+      // Perform an initial sync immediately on mount if we haven't loaded yet
+      if (!useNetworkStore.getState().overview) {
+        await refreshAll();
+      }
       if (cancelled) return;
+
+      await systemMonitorService.setNetworkMonitoringActive(autoRefresh, monitorIntervalMs);
+      if (cancelled || !autoRefresh) return;
 
       if (systemMonitorService.isTauriAvailable()) {
         unlisten = await systemMonitorService.subscribeToNetworkStream((payload) => {
@@ -87,7 +116,7 @@ export const NetworkPage: React.FC = () => {
       if (historyTimer !== null) window.clearInterval(historyTimer);
       void systemMonitorService.setNetworkMonitoringActive(false);
     };
-  }, [monitorIntervalMs, applyStreamPayload, refreshAll, refreshHistory]);
+  }, [autoRefresh, monitorIntervalMs, applyStreamPayload, refreshAll, refreshHistory]);
 
   const lastUpdatedText = lastUpdated
     ? new Date(lastUpdated).toLocaleTimeString([], {
@@ -108,22 +137,22 @@ export const NetworkPage: React.FC = () => {
           </div>
           <div className="min-w-0">
             <h1 className="text-sm font-bold text-slate-100 tracking-wide">
-              Network Monitor &amp; Bandwidth Attribution
+              Network Monitor &amp; Bandwidth Diagnostics
             </h1>
             <p className="text-[11px] font-mono-num text-slate-400 truncate">
-              Updated {lastUpdatedText}
+              {autoRefresh ? 'Live' : 'Paused'} · Updated {lastUpdatedText}
               {overview
                 ? ` · Scope: ${
                     overview.selectedInterface === 'all'
                       ? 'All Interfaces'
                       : overview.selectedInterface
-                  } · Method: ${overview.capabilities.platformMethod}`
+                  } · ${overview.capabilities.platformMethod}`
                 : ''}
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Interface Quick Selector */}
           {overview && overview.interfaces.length > 0 && (
             <select
@@ -133,19 +162,40 @@ export const NetworkPage: React.FC = () => {
               className="bg-[#080B10] border border-[#1A2633] focus:border-cyan-500 focus:outline-none rounded px-2.5 py-1.5 text-xs text-slate-200 font-mono-num"
             >
               <option value="all">Interface: All Interfaces</option>
-              {overview.interfaces.map((iface) => (
-                <option key={iface.name} value={iface.name}>
-                  {iface.name} ({iface.isUp ? 'UP' : 'DOWN'}
-                  {iface.ip4 ? ` · ${iface.ip4}` : ''})
-                </option>
-              ))}
+              {overview.interfaces
+                .filter((i) => includeVirtual || i.type !== 'virtual')
+                .map((iface) => (
+                  <option key={iface.name} value={iface.name}>
+                    {iface.name} ({iface.isUp ? 'UP' : 'DOWN'}
+                    {iface.ip4 ? ` · ${iface.ip4}` : ''})
+                  </option>
+                ))}
             </select>
           )}
 
-          {/* Sampling Interval Control */}
-          <div className="inline-flex items-center gap-1.5 bg-[#080B10] border border-[#1A2633] rounded px-2 py-1">
+          {/* Virtual Interfaces Toggle */}
+          <button
+            type="button"
+            onClick={() => void setIncludeVirtual(!includeVirtual)}
+            className={`px-2.5 py-1.5 rounded border text-xs font-mono-num inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              includeVirtual
+                ? 'bg-[#101720] border-[#1A2633] text-slate-200 hover:border-cyan-500/40'
+                : 'bg-[#162230] border-cyan-500/40 text-cyan-300'
+            }`}
+            title="Include or exclude virtual interfaces from aggregated totals"
+          >
+            {includeVirtual ? (
+              <Eye className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <EyeOff className="w-3.5 h-3.5 text-amber-400" />
+            )}
+            <span>{includeVirtual ? 'Virtual: On' : 'Virtual: Off'}</span>
+          </button>
+
+          {/* Sampling Interval Control (500ms, 1s, 2s, 5s, 10s) */}
+          <div className="inline-flex items-center gap-1 bg-[#080B10] border border-[#1A2633] rounded px-2 py-1">
             <SlidersHorizontal className="w-3 h-3 text-slate-400 shrink-0" />
-            <span className="text-[10px] font-mono-num text-slate-400 uppercase">Rate</span>
+            <span className="text-[10px] font-mono-num text-slate-400 uppercase mr-0.5">Rate</span>
             {INTERVAL_OPTIONS.map((opt) => (
               <button
                 key={opt.value}
@@ -162,13 +212,37 @@ export const NetworkPage: React.FC = () => {
             ))}
           </div>
 
+          {/* Pause / Resume Auto-Refresh Toggle */}
+          <button
+            type="button"
+            onClick={() => void setAutoRefresh(!autoRefresh)}
+            className={`px-2.5 py-1.5 rounded border text-xs font-mono-num inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              autoRefresh
+                ? 'bg-[#101720] hover:bg-[#16202C] border-[#1A2633] text-slate-200'
+                : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300'
+            }`}
+          >
+            {autoRefresh ? (
+              <>
+                <Pause className="w-3.5 h-3.5 text-amber-400" />
+                <span>Pause</span>
+              </>
+            ) : (
+              <>
+                <Play className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Resume</span>
+              </>
+            )}
+          </button>
+
+          {/* Manual Refresh Button */}
           <button
             type="button"
             onClick={() => void refreshAll()}
             className="px-2.5 py-1.5 rounded bg-[#101720] hover:bg-[#16202C] border border-[#1A2633] text-xs font-mono-num text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-cyan-400 ${isLoading ? 'animate-spin' : ''}`} />
-            <span>Sync Now</span>
+            <span>Refresh</span>
           </button>
         </div>
       </div>
@@ -195,6 +269,21 @@ export const NetworkPage: React.FC = () => {
         <div className="bg-[#0B1118] border border-[#1A2633] rounded-lg p-12 text-center text-xs font-mono-num text-slate-400">
           Initializing network telemetry, interface counters, and socket inspection...
         </div>
+      ) : inspectedInterfaceName !== null ? (
+        /* Dedicated Interface Details View */
+        <NetworkInterfaceDetails
+          details={selectedInterfaceDetails}
+          isLoading={isLoadingInterfaceDetails}
+          unit={bandwidthUnit}
+          period={interfaceDetailsPeriod}
+          onPeriodChange={(p) => void setInterfaceDetailsPeriod(p)}
+          onBack={() => void inspectInterface(null)}
+          onRefresh={() => void refreshSelectedInterfaceDetails()}
+          onUseAsScope={(ifaceName) => {
+            void setSelectedInterface(ifaceName);
+            void inspectInterface(null);
+          }}
+        />
       ) : selectedPid !== null ? (
         /* Dedicated Application Details View */
         <ApplicationDetailsView
@@ -207,8 +296,13 @@ export const NetworkPage: React.FC = () => {
       ) : (
         overview && (
           <>
-            {/* 6 Network Overview Metric Cards */}
-            <NetworkOverviewCards overview={overview} unit={bandwidthUnit} />
+            {/* 6 Network Overview Summary Cards */}
+            <NetworkOverviewCards
+              overview={overview}
+              unit={bandwidthUnit}
+              trackingPeriod={trackingPeriod}
+              onTrackingPeriodChange={setTrackingPeriod}
+            />
 
             {/* Real-Time Traffic Graph */}
             <NetworkTrafficChart
@@ -220,7 +314,14 @@ export const NetworkPage: React.FC = () => {
               onUnitChange={setBandwidthUnit}
             />
 
-            {/* Primary Feature: Application Network Usage */}
+            {/* Dedicated Network Statistics Section */}
+            <NetworkStatistics
+              statistics={overview.statistics}
+              unit={bandwidthUnit}
+              selectedInterface={selectedInterface}
+            />
+
+            {/* Application Network Usage (Preserved Core Telemetry) */}
             <ApplicationNetworkTable
               processes={processes}
               capabilities={overview.capabilities}
@@ -239,16 +340,19 @@ export const NetworkPage: React.FC = () => {
               onSelectApp={(pid) => void selectApplication(pid)}
             />
 
-            {/* Interfaces & Configurable Ping Monitor */}
+            {/* Network Interface Manager & Ping Target Monitor */}
             <NetworkInterfacesPanel
               interfaces={overview.interfaces}
               selectedInterface={selectedInterface}
               activeInterface={overview.activeInterface}
+              includeVirtual={includeVirtual}
               unit={bandwidthUnit}
               onSelectInterface={(iface) => void setSelectedInterface(iface)}
+              onToggleIncludeVirtual={(include) => void setIncludeVirtual(include)}
+              onInspectInterface={(iface) => void inspectInterface(iface)}
             />
 
-            {/* Historical Analytics */}
+            {/* Historical Bandwidth Analytics */}
             <NetworkHistoryAnalytics
               history={history}
               analyticsPeriod={analyticsPeriod}
