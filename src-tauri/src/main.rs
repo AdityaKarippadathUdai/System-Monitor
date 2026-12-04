@@ -24,8 +24,9 @@ use desktop::DesktopManager;
 use gaming::GamingManager;
 use models::{KillResult, NetworkInterface, PingResult, ProcessInfo, SystemOverview};
 use network::models::{
-    NetworkConnection, NetworkHistoryResponse, NetworkInterfaceDetails, NetworkStatistics,
-    NetworkTrafficOverview, ProcessNetworkDetails, ProcessNetworkUsage,
+    ApplicationNetworkSummary, NetworkAttributionStatus, NetworkConnection,
+    NetworkHistoryResponse, NetworkInterfaceDetails, NetworkStatistics, NetworkTrafficOverview,
+    ProcessNetworkDetails, ProcessNetworkHistory, ProcessNetworkUsage,
 };
 use shortcuts::GlobalShortcutManager;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -139,6 +140,17 @@ async fn get_network_connections(
 }
 
 #[tauri::command]
+async fn get_process_network_usage(
+    pid: u32,
+    state: State<'_, AppState>,
+) -> Result<Option<ProcessNetworkUsage>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_process_network_usage(pid))
+        .await
+        .map_err(|e| format!("Failed to read process network usage: {}", e))
+}
+
+#[tauri::command]
 async fn get_process_network_details(
     pid: u32,
     state: State<'_, AppState>,
@@ -147,6 +159,43 @@ async fn get_process_network_details(
     tokio::task::spawn_blocking(move || engine.get_process_network_details(pid))
         .await
         .map_err(|e| format!("Failed to inspect process network details: {}", e))
+}
+
+#[tauri::command]
+async fn get_process_network_history(
+    period: Option<String>,
+    pid: Option<u32>,
+    application_key: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ProcessNetworkHistory, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || {
+        engine.get_process_network_history(period, pid, application_key)
+    })
+    .await
+    .map_err(|e| format!("Failed to read process network history: {}", e))
+}
+
+#[tauri::command]
+async fn get_top_network_processes(
+    period: Option<String>,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<ApplicationNetworkSummary, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_top_network_processes(period, limit))
+        .await
+        .map_err(|e| format!("Failed to read top network applications: {}", e))
+}
+
+#[tauri::command]
+async fn get_network_attribution_status(
+    state: State<'_, AppState>,
+) -> Result<NetworkAttributionStatus, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_network_attribution_status())
+        .await
+        .map_err(|e| format!("Failed to inspect network attribution status: {}", e))
 }
 
 #[tauri::command]
@@ -710,11 +759,15 @@ fn main() {
                         }
 
                         let engine_ref = net_engine.clone();
-                        if let Ok(payload) =
-                            tokio::task::spawn_blocking(move || engine_ref.collect_network_stream())
-                                .await
+                        if let Ok((stream_payload, process_payload)) =
+                            tokio::task::spawn_blocking(move || {
+                                engine_ref.collect_network_streams()
+                            })
+                            .await
                         {
-                            let _ = net_app_handle.emit("network_metrics_stream", &payload);
+                            let _ = net_app_handle.emit("network_metrics_stream", &stream_payload);
+                            let _ = net_app_handle
+                                .emit("process_network_metrics_stream", &process_payload);
                         }
                     }
                 });
@@ -732,8 +785,12 @@ fn main() {
             get_network_interfaces,
             get_network_overview,
             get_network_processes,
+            get_process_network_usage,
             get_network_connections,
             get_process_network_details,
+            get_process_network_history,
+            get_top_network_processes,
+            get_network_attribution_status,
             set_network_interface,
             set_include_virtual_interfaces,
             get_network_statistics,

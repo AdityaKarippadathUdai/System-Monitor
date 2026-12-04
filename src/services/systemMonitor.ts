@@ -12,11 +12,16 @@ import {
   NetworkInterface,
   NetworkTrafficOverview,
   NetworkConnection,
-  ProcessNetworkUsage,
   NetworkHistoryResponse,
   NetworkInterfaceDetails,
   NetworkStatistics,
   ProcessNetworkDetails,
+  ProcessNetworkHistory,
+  ProcessNetworkStreamPayload,
+  ProcessNetworkUsage,
+  ApplicationNetworkSummary,
+  ApplicationTimePeriod,
+  NetworkAttributionStatus,
   NetworkStreamPayload,
   NetworkTimePeriod,
   SystemInfo,
@@ -59,11 +64,25 @@ export interface ISystemMonitorService {
   // Enhanced Network Monitoring APIs
   setNetworkMonitoringActive(active: boolean, intervalMs?: number): Promise<void>;
   subscribeToNetworkStream(handler: (payload: NetworkStreamPayload) => void): Promise<UnlistenFn>;
+  subscribeToProcessNetworkStream(
+    handler: (payload: ProcessNetworkStreamPayload) => void
+  ): Promise<UnlistenFn>;
   getNetworkInterfaces(): Promise<NetworkInterface[]>;
   getNetworkOverview(): Promise<NetworkTrafficOverview>;
   getNetworkProcesses(): Promise<ProcessNetworkUsage[]>;
+  getProcessNetworkUsage(pid: number): Promise<ProcessNetworkUsage | null>;
   getNetworkConnections(): Promise<NetworkConnection[]>;
   getProcessNetworkDetails(pid: number): Promise<ProcessNetworkDetails | null>;
+  getProcessNetworkHistory(
+    period?: ApplicationTimePeriod,
+    pid?: number | null,
+    applicationKey?: string | null
+  ): Promise<ProcessNetworkHistory>;
+  getTopNetworkProcesses(
+    period?: ApplicationTimePeriod,
+    limit?: number
+  ): Promise<ApplicationNetworkSummary>;
+  getNetworkAttributionStatus(): Promise<NetworkAttributionStatus>;
   setNetworkInterface(interfaceName: string): Promise<string>;
   setIncludeVirtualInterfaces(include: boolean): Promise<boolean>;
   getNetworkStatistics(interfaceName?: string): Promise<NetworkStatistics>;
@@ -118,6 +137,15 @@ class RealSystemMonitorService implements ISystemMonitorService {
     return await listenToTauriStream<NetworkStreamPayload>('network_metrics_stream', handler);
   }
 
+  async subscribeToProcessNetworkStream(
+    handler: (payload: ProcessNetworkStreamPayload) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<ProcessNetworkStreamPayload>(
+      'process_network_metrics_stream',
+      handler
+    );
+  }
+
   async getNetworkInterfaces(): Promise<NetworkInterface[]> {
     if (this.isTauriAvailable()) {
       try {
@@ -157,6 +185,21 @@ class RealSystemMonitorService implements ISystemMonitorService {
     return await res.json();
   }
 
+  async getProcessNetworkUsage(pid: number): Promise<ProcessNetworkUsage | null> {
+    if (this.isTauriAvailable()) {
+      try {
+        return await invokeTauriCommand<ProcessNetworkUsage | null>('get_process_network_usage', {
+          pid,
+        });
+      } catch (err) {
+        console.warn('[SystemMonitor] Tauri get_process_network_usage fallback:', err);
+      }
+    }
+    const res = await fetch(`/api/network/process/${pid}/usage`);
+    if (!res.ok) return null;
+    return await res.json();
+  }
+
   async getNetworkConnections(): Promise<NetworkConnection[]> {
     if (this.isTauriAvailable()) {
       try {
@@ -182,6 +225,63 @@ class RealSystemMonitorService implements ISystemMonitorService {
     }
     const res = await fetch(`/api/network/process/${pid}`);
     if (!res.ok) return null;
+    return await res.json();
+  }
+
+  async getProcessNetworkHistory(
+    period: ApplicationTimePeriod = '1h',
+    pid?: number | null,
+    applicationKey?: string | null
+  ): Promise<ProcessNetworkHistory> {
+    if (this.isTauriAvailable()) {
+      try {
+        return await invokeTauriCommand<ProcessNetworkHistory>('get_process_network_history', {
+          period,
+          pid: pid ?? null,
+          applicationKey: applicationKey ?? null,
+        });
+      } catch (err) {
+        console.warn('[SystemMonitor] Tauri get_process_network_history fallback:', err);
+      }
+    }
+    const params = new URLSearchParams({ period });
+    if (pid != null) params.set('pid', String(pid));
+    if (applicationKey) params.set('applicationKey', applicationKey);
+    const res = await fetch(`/api/network/applications/process-history?${params.toString()}`);
+    if (!res.ok) throw new Error(`Failed to fetch process network history: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getTopNetworkProcesses(
+    period: ApplicationTimePeriod = '24h',
+    limit = 15
+  ): Promise<ApplicationNetworkSummary> {
+    if (this.isTauriAvailable()) {
+      try {
+        return await invokeTauriCommand<ApplicationNetworkSummary>('get_top_network_processes', {
+          period,
+          limit,
+        });
+      } catch (err) {
+        console.warn('[SystemMonitor] Tauri get_top_network_processes fallback:', err);
+      }
+    }
+    const params = new URLSearchParams({ period, limit: String(limit) });
+    const res = await fetch(`/api/network/applications/history?${params.toString()}`);
+    if (!res.ok) throw new Error(`Failed to fetch top network applications: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getNetworkAttributionStatus(): Promise<NetworkAttributionStatus> {
+    if (this.isTauriAvailable()) {
+      try {
+        return await invokeTauriCommand<NetworkAttributionStatus>('get_network_attribution_status');
+      } catch (err) {
+        console.warn('[SystemMonitor] Tauri get_network_attribution_status fallback:', err);
+      }
+    }
+    const res = await fetch('/api/network/attribution-status');
+    if (!res.ok) throw new Error(`Failed to fetch network attribution status: ${res.statusText}`);
     return await res.json();
   }
 

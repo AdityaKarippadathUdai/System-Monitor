@@ -13,6 +13,42 @@ pub struct NetworkAttributionCapabilities {
     pub unreadable_process_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkAttributionStatus {
+    /// "fully_supported" | "partially_supported" | "permission_required" | "unsupported" | "monitoring_unavailable"
+    pub state: String,
+    /// Human-readable status badge label
+    pub label: String,
+    /// "full" | "partial" | "connections_only" | "unavailable"
+    pub level: String,
+    pub per_process_bytes_supported: bool,
+    pub socket_ownership_supported: bool,
+    pub is_elevated: bool,
+    pub platform_method: String,
+    pub kernel_support: String,
+    pub limitation_reason: Option<String>,
+    pub remediation_hint: Option<String>,
+    pub unreadable_process_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessIdentity {
+    /// Stable application grouping key across restarts (normalized exe path or name)
+    pub application_key: String,
+    /// Unique per-execution identity combining PID and OS start time (resilient to PID reuse)
+    pub instance_key: String,
+    pub pid: u32,
+    pub ppid: Option<u32>,
+    pub name: String,
+    pub executable_path: Option<String>,
+    pub start_time_secs: Option<u64>,
+    pub start_time_label: Option<String>,
+    pub uptime_seconds: Option<u64>,
+    pub platform_identity: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PeriodTrafficTotals {
@@ -111,6 +147,8 @@ pub struct ProcessNetworkUsage {
     pub executable_path: Option<String>,
     pub user: Option<String>,
     pub category: String,
+    pub identity: ProcessIdentity,
+    pub icon_data_url: Option<String>,
     pub download_speed_bytes_sec: Option<u64>,
     pub upload_speed_bytes_sec: Option<u64>,
     pub total_downloaded_bytes: Option<u64>,
@@ -143,12 +181,17 @@ pub struct NetworkHistoryPoint {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessHistorySummary {
+    pub application_key: String,
+    pub instance_key: String,
     pub pid: u32,
     pub name: String,
+    pub executable_path: Option<String>,
     pub total_downloaded_bytes: u64,
     pub total_uploaded_bytes: u64,
     pub peak_download_bytes_sec: u64,
     pub peak_upload_bytes_sec: u64,
+    pub last_seen_ms: u64,
+    pub sessions_count: usize,
     pub is_measured: bool,
 }
 
@@ -172,6 +215,71 @@ pub struct ProcessNetworkDetails {
     pub connections: Vec<NetworkConnection>,
     pub history: Vec<NetworkHistoryPoint>,
     pub capabilities: NetworkAttributionCapabilities,
+    pub attribution_status: NetworkAttributionStatus,
+    pub terminated: bool,
+    pub cumulative_received_bytes: Option<u64>,
+    pub cumulative_transmitted_bytes: Option<u64>,
+    pub remote_addresses: Vec<String>,
+    pub remote_ports: Vec<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessNetworkHistory {
+    pub application_key: String,
+    pub pid: Option<u32>,
+    pub instance_key: Option<String>,
+    pub name: String,
+    pub executable_path: Option<String>,
+    pub period: String,
+    pub points: Vec<NetworkHistoryPoint>,
+    pub total_downloaded_bytes: u64,
+    pub total_uploaded_bytes: u64,
+    pub peak_download_bytes_sec: u64,
+    pub peak_upload_bytes_sec: u64,
+    pub sessions_count: usize,
+    pub is_measured: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageWindowSummary {
+    pub downloaded_bytes: u64,
+    pub uploaded_bytes: u64,
+    pub total_bytes: u64,
+    pub measured_apps_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationNetworkSummary {
+    pub period: String,
+    pub active_applications_count: usize,
+    pub measured_applications_count: usize,
+    pub total_download_speed_bytes_sec: Option<u64>,
+    pub total_upload_speed_bytes_sec: Option<u64>,
+    pub total_downloaded_bytes: Option<u64>,
+    pub total_uploaded_bytes: Option<u64>,
+    pub top_consumer: Option<ProcessHistorySummary>,
+    pub top_download_apps: Vec<ProcessHistorySummary>,
+    pub top_upload_apps: Vec<ProcessHistorySummary>,
+    pub top_total_apps: Vec<ProcessHistorySummary>,
+    pub daily_usage: UsageWindowSummary,
+    pub weekly_usage: UsageWindowSummary,
+    pub monthly_usage: UsageWindowSummary,
+    pub attribution_status: NetworkAttributionStatus,
+    pub timestamp: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessNetworkStreamPayload {
+    pub overview: NetworkTrafficOverview,
+    pub processes: Vec<ProcessNetworkUsage>,
+    pub connections: Vec<NetworkConnection>,
+    pub attribution_status: NetworkAttributionStatus,
+    pub summary: ApplicationNetworkSummary,
+    pub timestamp: u64,
 }
 
 /// Internal raw socket entry collected by platform backends before attribution/rate calculation.
@@ -198,4 +306,5 @@ pub struct RawSocketEntry {
 pub struct PlatformSocketSnapshot {
     pub sockets: Vec<RawSocketEntry>,
     pub capabilities: NetworkAttributionCapabilities,
+    pub attribution_status: NetworkAttributionStatus,
 }

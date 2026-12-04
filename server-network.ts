@@ -86,12 +86,41 @@ export interface ServerNetworkConnection {
   txSpeedBytesSec: number | null;
 }
 
+export interface ServerNetworkAttributionStatus {
+  state: 'fully_supported' | 'partially_supported' | 'permission_required' | 'unsupported' | 'monitoring_unavailable';
+  label: string;
+  level: 'full' | 'partial' | 'connections_only' | 'unavailable';
+  perProcessBytesSupported: boolean;
+  socketOwnershipSupported: boolean;
+  isElevated: boolean;
+  platformMethod: string;
+  kernelSupport: string;
+  limitationReason: string | null;
+  remediationHint: string | null;
+  unreadableProcessCount: number;
+}
+
+export interface ServerProcessIdentity {
+  applicationKey: string;
+  instanceKey: string;
+  pid: number;
+  ppid: number | null;
+  name: string;
+  executablePath: string | null;
+  startTimeSecs: number | null;
+  startTimeLabel: string | null;
+  uptimeSeconds: number | null;
+  platformIdentity: string;
+}
+
 export interface ServerProcessNetworkUsage {
   pid: number;
   name: string;
   executablePath: string | null;
   user: string | null;
   category: 'app' | 'background' | 'system';
+  identity: ServerProcessIdentity;
+  iconDataUrl: string | null;
   downloadSpeedBytesSec: number | null;
   uploadSpeedBytesSec: number | null;
   totalDownloadedBytes: number | null;
@@ -117,6 +146,63 @@ export interface ServerNetworkHistoryPoint {
   downloadedDeltaBytes: number;
   uploadedDeltaBytes: number;
   activeConnections: number;
+}
+
+export interface ServerProcessHistorySummary {
+  applicationKey: string;
+  instanceKey: string;
+  pid: number;
+  name: string;
+  executablePath: string | null;
+  totalDownloadedBytes: number;
+  totalUploadedBytes: number;
+  peakDownloadBytesSec: number;
+  peakUploadBytesSec: number;
+  lastSeenMs: number;
+  sessionsCount: number;
+  isMeasured: boolean;
+}
+
+export interface ServerProcessNetworkHistory {
+  applicationKey: string;
+  pid: number | null;
+  instanceKey: string | null;
+  name: string;
+  executablePath: string | null;
+  period: string;
+  points: ServerNetworkHistoryPoint[];
+  totalDownloadedBytes: number;
+  totalUploadedBytes: number;
+  peakDownloadBytesSec: number;
+  peakUploadBytesSec: number;
+  sessionsCount: number;
+  isMeasured: boolean;
+}
+
+export interface ServerUsageWindowSummary {
+  downloadedBytes: number;
+  uploadedBytes: number;
+  totalBytes: number;
+  measuredAppsCount: number;
+}
+
+export interface ServerApplicationNetworkSummary {
+  period: string;
+  activeApplicationsCount: number;
+  measuredApplicationsCount: number;
+  totalDownloadSpeedBytesSec: number | null;
+  totalUploadSpeedBytesSec: number | null;
+  totalDownloadedBytes: number | null;
+  totalUploadedBytes: number | null;
+  topConsumer: ServerProcessHistorySummary | null;
+  topDownloadApps: ServerProcessHistorySummary[];
+  topUploadApps: ServerProcessHistorySummary[];
+  topTotalApps: ServerProcessHistorySummary[];
+  dailyUsage: ServerUsageWindowSummary;
+  weeklyUsage: ServerUsageWindowSummary;
+  monthlyUsage: ServerUsageWindowSummary;
+  attributionStatus: ServerNetworkAttributionStatus;
+  timestamp: number;
 }
 
 export interface ServerNetworkTrafficOverview {
@@ -159,6 +245,19 @@ interface PersistedBucket {
   lastConnections: number;
 }
 
+interface PersistedAppBucket {
+  bucketTsMs: number;
+  applicationKey: string;
+  sampleCount: number;
+  sumDlSpeed: number;
+  sumUlSpeed: number;
+  peakDlSpeed: number;
+  peakUlSpeed: number;
+  totalDlBytes: number;
+  totalUlBytes: number;
+  activeConnections: number;
+}
+
 interface ProcNetDevRow {
   rxBytes: number;
   rxPackets: number;
@@ -173,6 +272,8 @@ interface ProcNetDevRow {
 const MAX_RAW_SAMPLES = 3600;
 const MAX_1M_BUCKETS = 1440;
 const MAX_15M_BUCKETS = 672;
+const MAX_APP_1M_BUCKETS = 1440;
+const MAX_APP_1H_BUCKETS = 720;
 const HISTORY_FILE = path.join(process.cwd(), 'tmp', 'network-history.json');
 
 export function classifyNetworkInterface(iface: si.Systeminformation.NetworkInterfacesData): 'wifi' | 'ethernet' | 'vpn' | 'virtual' | 'loopback' {
@@ -329,6 +430,15 @@ class HostNetworkMonitor {
   private rawByIface = new Map<string, ServerNetworkHistoryPoint[]>();
   private buckets1m: PersistedBucket[] = [];
   private buckets15m: PersistedBucket[] = [];
+  private appBuckets1m: PersistedAppBucket[] = [];
+  private appBuckets1h: PersistedAppBucket[] = [];
+  private rawProcByApp = new Map<string, ServerNetworkHistoryPoint[]>();
+  private procHistoryByApp = new Map<string, ServerProcessHistorySummary>();
+  private appSessionKeys = new Map<string, Set<string>>();
+  private lastKnownByPid = new Map<number, ServerProcessNetworkUsage>();
+  private iconCache = new Map<string, string | null>();
+  private desktopIconMap: Map<string, string> | null = null;
+  private cachedBootTimeSecs: number | null = null;
   private lastFlushMs = Date.now();
   private dirty = false;
 
@@ -345,6 +455,20 @@ class HostNetworkMonitor {
     limitationReason: null,
     unreadableProcessCount: 0,
   };
+  private cachedAttributionStatus: ServerNetworkAttributionStatus = {
+    state: 'partially_supported',
+    label: 'Socket Attribution Only',
+    level: 'connections_only',
+    perProcessBytesSupported: false,
+    socketOwnershipSupported: true,
+    isElevated: typeof process.getuid === 'function' ? process.getuid() === 0 : false,
+    platformMethod: os.platform() === 'linux' ? 'Host /proc/net + /proc/<pid>/fd' : 'Host systeminformation Socket Table',
+    kernelSupport: `${os.type()} ${os.release()} (Express Web Host mode)`,
+    limitationReason:
+      'Web Host API mode reports live OS socket ownership and active connections without fabricating per-process byte counters. Native Tauri desktop builds unlock Linux Netlink SOCK_DIAG (tcp_info) and Windows Administrator TCP EStats per-process byte accounting.',
+    remediationHint: 'Run the native Tauri desktop binary for kernel-backed per-process download and upload speed telemetry.',
+    unreadableProcessCount: 0,
+  };
 
   constructor() {
     this.loadFromDisk();
@@ -357,6 +481,15 @@ class HostNetworkMonitor {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed?.buckets1m)) this.buckets1m = parsed.buckets1m;
         if (Array.isArray(parsed?.buckets15m)) this.buckets15m = parsed.buckets15m;
+        if (Array.isArray(parsed?.appBuckets1m)) this.appBuckets1m = parsed.appBuckets1m;
+        if (Array.isArray(parsed?.appBuckets1h)) this.appBuckets1h = parsed.appBuckets1h;
+        if (parsed?.procHistoryByApp && typeof parsed.procHistoryByApp === 'object') {
+          for (const [k, v] of Object.entries(parsed.procHistoryByApp)) {
+            if (v && typeof v === 'object') {
+              this.procHistoryByApp.set(k, v as ServerProcessHistorySummary);
+            }
+          }
+        }
       }
     } catch {
       // ignore corrupted cache
@@ -371,7 +504,13 @@ class HostNetworkMonitor {
       await fs.mkdir(path.dirname(HISTORY_FILE), { recursive: true });
       await fs.writeFile(
         HISTORY_FILE,
-        JSON.stringify({ buckets1m: this.buckets1m, buckets15m: this.buckets15m }),
+        JSON.stringify({
+          buckets1m: this.buckets1m,
+          buckets15m: this.buckets15m,
+          appBuckets1m: this.appBuckets1m,
+          appBuckets1h: this.appBuckets1h,
+          procHistoryByApp: Object.fromEntries(this.procHistoryByApp.entries()),
+        }),
         'utf8'
       );
     } catch {
@@ -1058,6 +1197,128 @@ class HostNetworkMonitor {
       });
     }
 
+    const getLinuxBootTimeSecs = async (): Promise<number | null> => {
+      if (this.cachedBootTimeSecs !== null) return this.cachedBootTimeSecs;
+      if (os.platform() !== 'linux') return null;
+      try {
+        const statText = await fs.readFile('/proc/stat', 'utf8');
+        const match = statText.match(/^btime\s+(\d+)/m);
+        if (match && match[1]) {
+          this.cachedBootTimeSecs = Number(match[1]);
+          return this.cachedBootTimeSecs;
+        }
+      } catch {
+        // fallback to uptime estimate
+      }
+      this.cachedBootTimeSecs = Math.max(0, Math.floor(Date.now() / 1000 - os.uptime()));
+      return this.cachedBootTimeSecs;
+    };
+
+    const ensureDesktopIconIndex = async (): Promise<Map<string, string>> => {
+      if (this.desktopIconMap) return this.desktopIconMap;
+      const map = new Map<string, string>();
+      if (os.platform() !== 'linux') {
+        this.desktopIconMap = map;
+        return map;
+      }
+      const dirs = [
+        '/usr/share/applications',
+        '/usr/local/share/applications',
+        path.join(os.homedir(), '.local/share/applications'),
+        '/var/lib/flatpak/exports/share/applications',
+      ];
+      for (const dir of dirs) {
+        try {
+          const entries = await fs.readdir(dir);
+          for (const entry of entries) {
+            if (!entry.endsWith('.desktop')) continue;
+            try {
+              const raw = await fs.readFile(path.join(dir, entry), 'utf8');
+              let execName = '';
+              let iconName = '';
+              for (const line of raw.split('\n')) {
+                if (line.startsWith('Exec=') && !execName) {
+                  const cmd = line.slice(5).trim().split(/\s+/)[0] || '';
+                  execName = path.basename(cmd).toLowerCase();
+                } else if (line.startsWith('Icon=') && !iconName) {
+                  iconName = line.slice(5).trim();
+                }
+              }
+              if (iconName) {
+                const desktopStem = entry.slice(0, -8).toLowerCase();
+                if (!map.has(desktopStem)) map.set(desktopStem, iconName);
+                if (execName && !map.has(execName)) map.set(execName, iconName);
+              }
+            } catch {
+              // skip unreadable desktop file
+            }
+          }
+        } catch {
+          // dir absent
+        }
+      }
+      this.desktopIconMap = map;
+      return map;
+    };
+
+    const resolveLinuxIconDataUrl = async (name: string, exePath: string | null): Promise<string | null> => {
+      if (os.platform() !== 'linux') return null;
+      const cacheKey = `${(exePath || '').toLowerCase()}|${name.toLowerCase()}`;
+      if (this.iconCache.has(cacheKey)) {
+        return this.iconCache.get(cacheKey) ?? null;
+      }
+
+      const index = await ensureDesktopIconIndex();
+      const exeBase = exePath ? path.basename(exePath).toLowerCase() : '';
+      const cleanName = name.toLowerCase();
+      const iconRef = index.get(exeBase) || index.get(cleanName) || exeBase || cleanName;
+      let resolvedPath: string | null = null;
+
+      if (iconRef.startsWith('/') && fsSync.existsSync(iconRef)) {
+        resolvedPath = iconRef;
+      } else if (iconRef) {
+        const candidates: string[] = [];
+        const sizes = ['48x48', '64x64', '32x32', '128x128', '256x256', 'scalable'];
+        const themes = ['hicolor', 'Adwaita', 'breeze', 'Papirus'];
+        for (const theme of themes) {
+          for (const size of sizes) {
+            const ext = size === 'scalable' ? 'svg' : 'png';
+            candidates.push(`/usr/share/icons/${theme}/${size}/apps/${iconRef}.${ext}`);
+            candidates.push(path.join(os.homedir(), `.local/share/icons/${theme}/${size}/apps/${iconRef}.${ext}`));
+          }
+        }
+        candidates.push(`/usr/share/pixmaps/${iconRef}.png`);
+        candidates.push(`/usr/share/pixmaps/${iconRef}.svg`);
+        for (const c of candidates) {
+          if (fsSync.existsSync(c)) {
+            resolvedPath = c;
+            break;
+          }
+        }
+      }
+
+      let dataUrl: string | null = null;
+      if (resolvedPath) {
+        try {
+          const buf = await fs.readFile(resolvedPath);
+          if (buf.length > 0 && buf.length <= 256 * 1024) {
+            if (resolvedPath.endsWith('.png')) {
+              dataUrl = `data:image/png;base64,${buf.toString('base64')}`;
+            } else if (resolvedPath.endsWith('.svg')) {
+              const svgText = buf.toString('utf8').toLowerCase();
+              if (!svgText.includes('<script')) {
+                dataUrl = `data:image/svg+xml;base64,${buf.toString('base64')}`;
+              }
+            }
+          }
+        } catch {
+          dataUrl = null;
+        }
+      }
+      this.iconCache.set(cacheKey, dataUrl);
+      return dataUrl;
+    };
+
     const grouped = new Map<
       number,
       {
@@ -1092,36 +1353,96 @@ class HostNetworkMonitor {
       entry.protocols.add(conn.protocol.replace(/6$/, ''));
     }
 
-    const processes: ServerProcessNetworkUsage[] = Array.from(grouped.entries()).map(([pid, g]) => {
-      const lower = g.name.toLowerCase();
-      const category: 'app' | 'background' | 'system' =
-        pid <= 4 || g.user === 'root' || lower.includes('systemd')
-          ? 'system'
-          : lower.endsWith('d') || lower.includes('nginx') || lower.includes('node') || lower.includes('service')
-          ? 'background'
-          : 'app';
+    const nowSecs = Math.floor(Date.now() / 1000);
+    const bootTimeSecs = await getLinuxBootTimeSecs();
 
-      return {
-        pid,
-        name: g.name,
-        executablePath: g.executablePath,
-        user: g.user,
-        category,
-        downloadSpeedBytesSec: null,
-        uploadSpeedBytesSec: null,
-        totalDownloadedBytes: null,
-        totalUploadedBytes: null,
-        combinedSpeedBytesSec: null,
-        combinedTotalBytes: null,
-        trafficSharePercent: null,
-        isMeasured: false,
-        measurementSource: 'socket_ownership_only',
-        activeConnections: g.activeConnections,
-        totalSockets: g.totalSockets,
-        protocols: Array.from(g.protocols).sort(),
-        status: g.activeConnections > 0 ? 'connected' : 'unmeasured',
-      };
-    });
+    const processes: ServerProcessNetworkUsage[] = await Promise.all(
+      Array.from(grouped.entries()).map(async ([pid, g]) => {
+        const siProc = procData?.list?.find((p) => p.pid === pid);
+        let executablePath = g.executablePath;
+        let ppid: number | null = typeof siProc?.parentPid === 'number' && siProc.parentPid > 0 ? siProc.parentPid : null;
+        let startTimeSecs: number | null = null;
+
+        if (os.platform() === 'linux') {
+          if (!executablePath || !executablePath.startsWith('/')) {
+            try {
+              const exeLink = await fs.readlink(`/proc/${pid}/exe`);
+              if (exeLink) {
+                executablePath = exeLink.replace(/ \(deleted\)$/, '');
+              }
+            } catch {
+              // may not have readlink permissions
+            }
+          }
+          try {
+            const statLine = await fs.readFile(`/proc/${pid}/stat`, 'utf8');
+            const rparen = statLine.lastIndexOf(')');
+            if (rparen !== -1) {
+              const fields = statLine.slice(rparen + 2).trim().split(/\s+/);
+              const parsedPpid = Number(fields[1]);
+              if (Number.isInteger(parsedPpid) && parsedPpid > 0) ppid = parsedPpid;
+              const startTicks = Number(fields[19]);
+              if (Number.isFinite(startTicks) && bootTimeSecs !== null) {
+                startTimeSecs = bootTimeSecs + Math.floor(startTicks / 100);
+              }
+            }
+          } catch {
+            // ignore exited or restricted proc
+          }
+        }
+
+        const applicationKey = (executablePath && executablePath.trim()
+          ? executablePath.trim().toLowerCase()
+          : g.name.trim().toLowerCase()) || `pid-${pid}`;
+        const startTimeLabel = startTimeSecs ? new Date(startTimeSecs * 1000).toLocaleString() : siProc?.started || null;
+        const uptimeSeconds = startTimeSecs && nowSecs >= startTimeSecs ? nowSecs - startTimeSecs : null;
+        const instanceKey = `${pid}:${startTimeSecs ?? 0}:${applicationKey}`;
+        const identity: ServerProcessIdentity = {
+          applicationKey,
+          instanceKey,
+          pid,
+          ppid,
+          name: g.name,
+          executablePath,
+          startTimeSecs,
+          startTimeLabel,
+          uptimeSeconds,
+          platformIdentity: os.platform() === 'linux' ? '/proc/<pid>/stat + /proc/<pid>/exe' : 'OS Process Table',
+        };
+
+        const iconDataUrl = await resolveLinuxIconDataUrl(g.name, executablePath);
+        const lower = g.name.toLowerCase();
+        const category: 'app' | 'background' | 'system' =
+          pid <= 4 || g.user === 'root' || lower.includes('systemd')
+            ? 'system'
+            : lower.endsWith('d') || lower.includes('nginx') || lower.includes('node') || lower.includes('service')
+            ? 'background'
+            : 'app';
+
+        return {
+          pid,
+          name: g.name,
+          executablePath,
+          user: g.user,
+          category,
+          identity,
+          iconDataUrl,
+          downloadSpeedBytesSec: null,
+          uploadSpeedBytesSec: null,
+          totalDownloadedBytes: null,
+          totalUploadedBytes: null,
+          combinedSpeedBytesSec: null,
+          combinedTotalBytes: null,
+          trafficSharePercent: null,
+          isMeasured: false,
+          measurementSource: 'socket_ownership_only',
+          activeConnections: g.activeConnections,
+          totalSockets: g.totalSockets,
+          protocols: Array.from(g.protocols).sort(),
+          status: g.activeConnections > 0 ? 'connected' : 'unmeasured',
+        };
+      })
+    );
 
     processes.sort((a, b) => b.activeConnections - a.activeConnections || b.totalSockets - a.totalSockets || a.name.localeCompare(b.name));
     connections.sort((a, b) => Number(isActiveState(b.state)) - Number(isActiveState(a.state)) || a.processName.localeCompare(b.processName));
@@ -1139,16 +1460,139 @@ class HostNetworkMonitor {
       unreadableProcessCount: unreadableCount,
     };
 
+    const attributionStatus: ServerNetworkAttributionStatus = {
+      state: 'partially_supported',
+      label: 'Socket Attribution Only',
+      level: capabilities.level,
+      perProcessBytesSupported: false,
+      socketOwnershipSupported: true,
+      isElevated,
+      platformMethod: capabilities.platformMethod,
+      kernelSupport: `${os.type()} ${os.release()} · Express Web Host runtime`,
+      limitationReason: capabilities.limitationReason,
+      remediationHint:
+        'Launch the native SysMon Pro Tauri desktop application for kernel-level TCP/socket byte attribution.',
+      unreadableProcessCount: unreadableCount,
+    };
+
+    const nowMs = Date.now();
+    this.recordProcessObservations(processes, nowMs);
+    for (const proc of processes) {
+      this.lastKnownByPid.set(proc.pid, proc);
+    }
     this.cachedConnections = connections;
     this.cachedProcesses = processes;
     this.cachedCapabilities = capabilities;
+    this.cachedAttributionStatus = attributionStatus;
 
     return { connections, processes, capabilities };
   }
 
+  private recordProcessObservations(processes: ServerProcessNetworkUsage[], tsMs: number) {
+    for (const proc of processes) {
+      const appKey = proc.identity.applicationKey;
+      const dlSpeed = proc.downloadSpeedBytesSec ?? 0;
+      const ulSpeed = proc.uploadSpeedBytesSec ?? 0;
+      const ring = this.rawProcByApp.get(appKey) || [];
+      ring.push({
+        timestamp: tsMs,
+        timeLabel: formatTsLabel(tsMs, false),
+        downloadBytesSec: dlSpeed,
+        uploadBytesSec: ulSpeed,
+        peakDownloadBytesSec: dlSpeed,
+        peakUploadBytesSec: ulSpeed,
+        downloadedDeltaBytes: 0,
+        uploadedDeltaBytes: 0,
+        activeConnections: proc.activeConnections,
+      });
+      if (ring.length > 600) ring.splice(0, ring.length - 600);
+      this.rawProcByApp.set(appKey, ring);
+
+      const b1m = Math.floor(tsMs / 60_000) * 60_000;
+      const ex1m = this.appBuckets1m.slice(-64).find((b) => b.bucketTsMs === b1m && b.applicationKey === appKey);
+      if (ex1m) {
+        ex1m.sampleCount += 1;
+        ex1m.sumDlSpeed += dlSpeed;
+        ex1m.sumUlSpeed += ulSpeed;
+        ex1m.peakDlSpeed = Math.max(ex1m.peakDlSpeed, dlSpeed);
+        ex1m.peakUlSpeed = Math.max(ex1m.peakUlSpeed, ulSpeed);
+        ex1m.activeConnections = proc.activeConnections;
+      } else {
+        this.appBuckets1m.push({
+          bucketTsMs: b1m,
+          applicationKey: appKey,
+          sampleCount: 1,
+          sumDlSpeed: dlSpeed,
+          sumUlSpeed: ulSpeed,
+          peakDlSpeed: dlSpeed,
+          peakUlSpeed: ulSpeed,
+          totalDlBytes: 0,
+          totalUlBytes: 0,
+          activeConnections: proc.activeConnections,
+        });
+        const cutoff1m = tsMs - 24 * 3600_000;
+        if (this.appBuckets1m.length > MAX_APP_1M_BUCKETS * 6) {
+          this.appBuckets1m = this.appBuckets1m.filter((b) => b.bucketTsMs >= cutoff1m).slice(-MAX_APP_1M_BUCKETS * 4);
+        }
+      }
+
+      const b1h = Math.floor(tsMs / 3600_000) * 3600_000;
+      const ex1h = this.appBuckets1h.slice(-64).find((b) => b.bucketTsMs === b1h && b.applicationKey === appKey);
+      if (ex1h) {
+        ex1h.sampleCount += 1;
+        ex1h.sumDlSpeed += dlSpeed;
+        ex1h.sumUlSpeed += ulSpeed;
+        ex1h.peakDlSpeed = Math.max(ex1h.peakDlSpeed, dlSpeed);
+        ex1h.peakUlSpeed = Math.max(ex1h.peakUlSpeed, ulSpeed);
+        ex1h.activeConnections = proc.activeConnections;
+      } else {
+        this.appBuckets1h.push({
+          bucketTsMs: b1h,
+          applicationKey: appKey,
+          sampleCount: 1,
+          sumDlSpeed: dlSpeed,
+          sumUlSpeed: ulSpeed,
+          peakDlSpeed: dlSpeed,
+          peakUlSpeed: ulSpeed,
+          totalDlBytes: 0,
+          totalUlBytes: 0,
+          activeConnections: proc.activeConnections,
+        });
+        const cutoff30d = tsMs - 30 * 24 * 3600_000;
+        if (this.appBuckets1h.length > MAX_APP_1H_BUCKETS * 6) {
+          this.appBuckets1h = this.appBuckets1h.filter((b) => b.bucketTsMs >= cutoff30d).slice(-MAX_APP_1H_BUCKETS * 4);
+        }
+      }
+
+      let sessions = this.appSessionKeys.get(appKey);
+      if (!sessions) {
+        sessions = new Set<string>();
+        this.appSessionKeys.set(appKey, sessions);
+      }
+      sessions.add(proc.identity.instanceKey);
+
+      const prevHist = this.procHistoryByApp.get(appKey);
+      this.procHistoryByApp.set(appKey, {
+        applicationKey: appKey,
+        instanceKey: proc.identity.instanceKey,
+        pid: proc.pid,
+        name: proc.name,
+        executablePath: proc.executablePath,
+        totalDownloadedBytes: prevHist?.totalDownloadedBytes || 0,
+        totalUploadedBytes: prevHist?.totalUploadedBytes || 0,
+        peakDownloadBytesSec: Math.max(prevHist?.peakDownloadBytesSec || 0, dlSpeed),
+        peakUploadBytesSec: Math.max(prevHist?.peakUploadBytesSec || 0, ulSpeed),
+        lastSeenMs: tsMs,
+        sessionsCount: Math.max(prevHist?.sessionsCount || 1, sessions.size),
+        isMeasured: proc.isMeasured || Boolean(prevHist?.isMeasured),
+      });
+      this.dirty = true;
+    }
+  }
+
   private computePeriodTotals(iface: string): Record<string, ServerPeriodTrafficTotals> {
     const out: Record<string, ServerPeriodTrafficTotals> = {};
-    for (const period of ['5m', '30m', '1h', '24h', '7d']) {
+    for (const period of ['5m', '30m', '1h', '24h', '7d', '30d']) {
       const h = this.getHistory(period, iface);
       out[period] = {
         downloadedBytes: h.totalDownloadedBytes,
@@ -1264,36 +1708,249 @@ class HostNetworkMonitor {
     };
   }
 
+  public getAttributionStatus(): ServerNetworkAttributionStatus {
+    return this.cachedAttributionStatus;
+  }
+
+  public async getProcessUsage(pid: number): Promise<ServerProcessNetworkUsage | null> {
+    await this.collectSocketsAndProcesses();
+    return this.cachedProcesses.find((p) => p.pid === pid) || this.lastKnownByPid.get(pid) || null;
+  }
+
   public async getProcessDetails(pid: number) {
     await this.collectSocketsAndProcesses();
+    const live = this.cachedProcesses.find((p) => p.pid === pid);
+    const known = live || this.lastKnownByPid.get(pid);
 
-    const usage =
-      this.cachedProcesses.find((p) => p.pid === pid) || {
-        pid,
-        name: `PID ${pid}`,
-        executablePath: null,
-        user: null,
-        category: 'app' as const,
-        downloadSpeedBytesSec: null,
-        uploadSpeedBytesSec: null,
-        totalDownloadedBytes: null,
-        totalUploadedBytes: null,
-        combinedSpeedBytesSec: null,
-        combinedTotalBytes: null,
-        trafficSharePercent: null,
-        isMeasured: false,
-        measurementSource: 'socket_ownership_only',
-        activeConnections: 0,
-        totalSockets: 0,
-        protocols: [],
-        status: 'unmeasured',
-      };
+    let terminated = false;
+    if (!live) {
+      try {
+        process.kill(pid, 0);
+        terminated = false;
+      } catch {
+        terminated = true;
+      }
+    }
+
+    const fallbackIdentity: ServerProcessIdentity = {
+      applicationKey: `pid-${pid}`,
+      instanceKey: `${pid}:0:pid-${pid}`,
+      pid,
+      ppid: null,
+      name: `PID ${pid}`,
+      executablePath: null,
+      startTimeSecs: null,
+      startTimeLabel: null,
+      uptimeSeconds: null,
+      platformIdentity: 'Host Process Table',
+    };
+
+    const usage: ServerProcessNetworkUsage = known
+      ? {
+          ...known,
+          status: terminated ? 'terminated' : known.status,
+          activeConnections: terminated ? 0 : known.activeConnections,
+          totalSockets: terminated ? 0 : known.totalSockets,
+        }
+      : {
+          pid,
+          name: `PID ${pid}`,
+          executablePath: null,
+          user: null,
+          category: 'app' as const,
+          identity: fallbackIdentity,
+          iconDataUrl: null,
+          downloadSpeedBytesSec: null,
+          uploadSpeedBytesSec: null,
+          totalDownloadedBytes: null,
+          totalUploadedBytes: null,
+          combinedSpeedBytesSec: null,
+          combinedTotalBytes: null,
+          trafficSharePercent: null,
+          isMeasured: false,
+          measurementSource: 'socket_ownership_only',
+          activeConnections: 0,
+          totalSockets: 0,
+          protocols: [],
+          status: terminated ? 'terminated' : 'unmeasured',
+        };
+
+    const connections = terminated ? [] : this.cachedConnections.filter((c) => c.pid === pid);
+    const remoteAddressSet = new Set<string>();
+    const remotePortSet = new Set<number>();
+    for (const c of connections) {
+      if (c.remoteAddress && c.remoteAddress !== '*' && c.remoteAddress !== '0.0.0.0' && c.remoteAddress !== '::') {
+        remoteAddressSet.add(c.remoteAddress);
+      }
+      if (c.remotePort && c.remotePort > 0) {
+        remotePortSet.add(c.remotePort);
+      }
+    }
+
+    const hist = this.getProcessHistory('1h', pid, usage.identity.applicationKey);
 
     return {
       usage,
-      connections: this.cachedConnections.filter((c) => c.pid === pid),
-      history: [],
+      connections,
+      history: hist.points,
       capabilities: this.cachedCapabilities,
+      attributionStatus: this.cachedAttributionStatus,
+      terminated,
+      cumulativeReceivedBytes: usage.isMeasured ? usage.totalDownloadedBytes : null,
+      cumulativeTransmittedBytes: usage.isMeasured ? usage.totalUploadedBytes : null,
+      remoteAddresses: Array.from(remoteAddressSet).sort(),
+      remotePorts: Array.from(remotePortSet).sort((a, b) => a - b),
+    };
+  }
+
+  public getProcessHistory(
+    period: string,
+    pid?: number,
+    applicationKey?: string
+  ): ServerProcessNetworkHistory {
+    const nowMs = Date.now();
+    const resolvedKey =
+      applicationKey?.trim() ||
+      (pid ? this.cachedProcesses.find((p) => p.pid === pid)?.identity.applicationKey || this.lastKnownByPid.get(pid)?.identity.applicationKey : undefined) ||
+      (pid ? `pid-${pid}` : '');
+
+    const summary = resolvedKey ? this.procHistoryByApp.get(resolvedKey) : undefined;
+    const ranges: Record<string, number> = {
+      '5m': 5 * 60_000,
+      '30m': 30 * 60_000,
+      '1h': 3600_000,
+      '24h': 24 * 3600_000,
+      '7d': 7 * 24 * 3600_000,
+      '30d': 30 * 24 * 3600_000,
+    };
+    const cutoff = nowMs - (ranges[period] || 3600_000);
+
+    let points: ServerNetworkHistoryPoint[] = [];
+    if (resolvedKey) {
+      if (period === '24h') {
+        points = this.appBuckets1m
+          .filter((b) => b.applicationKey === resolvedKey && b.bucketTsMs >= cutoff)
+          .map((b) => ({
+            timestamp: b.bucketTsMs,
+            timeLabel: formatTsLabel(b.bucketTsMs, false),
+            downloadBytesSec: Math.round(b.sumDlSpeed / Math.max(1, b.sampleCount)),
+            uploadBytesSec: Math.round(b.sumUlSpeed / Math.max(1, b.sampleCount)),
+            peakDownloadBytesSec: b.peakDlSpeed,
+            peakUploadBytesSec: b.peakUlSpeed,
+            downloadedDeltaBytes: b.totalDlBytes,
+            uploadedDeltaBytes: b.totalUlBytes,
+            activeConnections: b.activeConnections,
+          }));
+      } else if (period === '7d' || period === '30d') {
+        points = this.appBuckets1h
+          .filter((b) => b.applicationKey === resolvedKey && b.bucketTsMs >= cutoff)
+          .map((b) => ({
+            timestamp: b.bucketTsMs,
+            timeLabel: formatTsLabel(b.bucketTsMs, true),
+            downloadBytesSec: Math.round(b.sumDlSpeed / Math.max(1, b.sampleCount)),
+            uploadBytesSec: Math.round(b.sumUlSpeed / Math.max(1, b.sampleCount)),
+            peakDownloadBytesSec: b.peakDlSpeed,
+            peakUploadBytesSec: b.peakUlSpeed,
+            downloadedDeltaBytes: b.totalDlBytes,
+            uploadedDeltaBytes: b.totalUlBytes,
+            activeConnections: b.activeConnections,
+          }));
+      } else {
+        points = (this.rawProcByApp.get(resolvedKey) || []).filter((p) => p.timestamp >= cutoff);
+      }
+
+      if (points.length === 0) {
+        points = (this.rawProcByApp.get(resolvedKey) || []).filter((p) => p.timestamp >= cutoff);
+      }
+    }
+
+    return {
+      applicationKey: resolvedKey,
+      pid: pid ?? summary?.pid ?? null,
+      instanceKey: summary?.instanceKey ?? null,
+      name: summary?.name || (pid ? `PID ${pid}` : resolvedKey || 'Unknown Application'),
+      executablePath: summary?.executablePath ?? null,
+      period,
+      points,
+      totalDownloadedBytes: summary?.totalDownloadedBytes || 0,
+      totalUploadedBytes: summary?.totalUploadedBytes || 0,
+      peakDownloadBytesSec: summary?.peakDownloadBytesSec || 0,
+      peakUploadBytesSec: summary?.peakUploadBytesSec || 0,
+      sessionsCount: summary?.sessionsCount || 0,
+      isMeasured: Boolean(summary?.isMeasured),
+    };
+  }
+
+  public getTopApplications(period = '24h', limit = 15): ServerApplicationNetworkSummary {
+    const nowMs = Date.now();
+    const ranges: Record<string, number> = {
+      '5m': 5 * 60_000,
+      '30m': 30 * 60_000,
+      '1h': 3600_000,
+      '24h': 24 * 3600_000,
+      '7d': 7 * 24 * 3600_000,
+      '30d': 30 * 24 * 3600_000,
+    };
+    const cutoff = nowMs - (ranges[period] || 24 * 3600_000);
+    const items = Array.from(this.procHistoryByApp.values()).filter((a) => a.lastSeenMs >= cutoff);
+
+    const byTotal = [...items].sort(
+      (a, b) =>
+        b.totalDownloadedBytes +
+        b.totalUploadedBytes -
+        (a.totalDownloadedBytes + a.totalUploadedBytes) || b.lastSeenMs - a.lastSeenMs
+    );
+    const byDl = [...items].sort(
+      (a, b) => b.totalDownloadedBytes - a.totalDownloadedBytes || b.lastSeenMs - a.lastSeenMs
+    );
+    const byUl = [...items].sort(
+      (a, b) => b.totalUploadedBytes - a.totalUploadedBytes || b.lastSeenMs - a.lastSeenMs
+    );
+
+    const summarizeWindow = (windowMs: number): ServerUsageWindowSummary => {
+      const wCut = nowMs - windowMs;
+      let dl = 0;
+      let ul = 0;
+      const measuredApps = new Set<string>();
+      const source = windowMs <= 24 * 3600_000 ? this.appBuckets1m : this.appBuckets1h;
+      for (const b of source) {
+        if (b.bucketTsMs >= wCut && (b.totalDlBytes > 0 || b.totalUlBytes > 0)) {
+          dl += b.totalDlBytes;
+          ul += b.totalUlBytes;
+          measuredApps.add(b.applicationKey);
+        }
+      }
+      return { downloadedBytes: dl, uploadedBytes: ul, totalBytes: dl + ul, measuredAppsCount: measuredApps.size };
+    };
+
+    const measuredLive = this.cachedProcesses.filter((p) => p.isMeasured);
+    const hasMeasured = measuredLive.length > 0;
+
+    return {
+      period,
+      activeApplicationsCount: this.cachedProcesses.filter((p) => p.activeConnections > 0).length,
+      measuredApplicationsCount: measuredLive.length,
+      totalDownloadSpeedBytesSec: hasMeasured
+        ? measuredLive.reduce((s, p) => s + (p.downloadSpeedBytesSec || 0), 0)
+        : null,
+      totalUploadSpeedBytesSec: hasMeasured
+        ? measuredLive.reduce((s, p) => s + (p.uploadSpeedBytesSec || 0), 0)
+        : null,
+      totalDownloadedBytes: hasMeasured
+        ? measuredLive.reduce((s, p) => s + (p.totalDownloadedBytes || 0), 0)
+        : null,
+      totalUploadedBytes: hasMeasured
+        ? measuredLive.reduce((s, p) => s + (p.totalUploadedBytes || 0), 0)
+        : null,
+      topConsumer: byTotal.find((a) => a.isMeasured && a.totalDownloadedBytes + a.totalUploadedBytes > 0) || null,
+      topDownloadApps: byDl.slice(0, limit),
+      topUploadApps: byUl.slice(0, limit),
+      topTotalApps: byTotal.slice(0, limit),
+      dailyUsage: summarizeWindow(24 * 3600_000),
+      weeklyUsage: summarizeWindow(7 * 24 * 3600_000),
+      monthlyUsage: summarizeWindow(30 * 24 * 3600_000),
+      attributionStatus: this.cachedAttributionStatus,
+      timestamp: nowMs,
     };
   }
 
@@ -1308,6 +1965,7 @@ class HostNetworkMonitor {
       '1h': 60 * 60_000,
       '24h': 24 * 3600_000,
       '7d': 7 * 24 * 3600_000,
+      '30d': 30 * 24 * 3600_000,
     };
     const cutoff = nowMs - (ranges[period] || 5 * 60_000);
 
@@ -1326,7 +1984,7 @@ class HostNetworkMonitor {
           uploadedDeltaBytes: b.totalUlBytes,
           activeConnections: b.lastConnections,
         }));
-    } else if (period === '7d') {
+    } else if (period === '7d' || period === '30d') {
       points = this.buckets15m
         .filter((b) => b.interfaceName === interfaceName && b.bucketTsMs >= cutoff)
         .map((b) => ({
@@ -1344,7 +2002,7 @@ class HostNetworkMonitor {
       points = (this.rawByIface.get(interfaceName) || []).filter((p) => p.timestamp >= cutoff);
     }
 
-    if (points.length === 0 && (period === '24h' || period === '7d')) {
+    if (points.length === 0 && (period === '24h' || period === '7d' || period === '30d')) {
       points = this.rawByIface.get(interfaceName) || [];
     }
 
@@ -1360,6 +2018,8 @@ class HostNetworkMonitor {
       totalUploadedBytes += p.uploadedDeltaBytes;
     }
 
+    const topApplications = this.getTopApplications(period, 12).topTotalApps;
+
     return {
       period,
       interfaceName,
@@ -1368,7 +2028,7 @@ class HostNetworkMonitor {
       peakUploadBytesSec,
       totalDownloadedBytes,
       totalUploadedBytes,
-      topApplications: [],
+      topApplications,
     };
   }
 }

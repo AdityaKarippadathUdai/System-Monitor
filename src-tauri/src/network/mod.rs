@@ -1,23 +1,23 @@
+pub mod attribution;
 pub mod connections;
 pub mod history;
+pub mod icons;
 pub mod interfaces;
-#[cfg(target_os = "linux")]
-pub mod linux;
 pub mod models;
 pub mod processes;
 pub mod statistics;
 pub mod traffic;
-#[cfg(target_os = "windows")]
-pub mod windows;
 
 use crate::models::{NetworkInterface, NetworkStats, PingResult};
+use attribution::{capabilities::default_unsupported_status, collect_platform_sockets};
 use connections::{is_active_connection_state, ConnectionTracker};
-use history::NetworkHistoryStore;
+use history::{collect_unique_remote_endpoints, NetworkHistoryStore};
 use interfaces::{collect_interfaces, pick_default_active_interface};
 use models::{
-    NetworkAttributionCapabilities, NetworkConnection, NetworkHistoryResponse,
-    NetworkInterfaceDetails, NetworkStatistics, NetworkTrafficOverview, PlatformSocketSnapshot,
-    ProcessNetworkDetails, ProcessNetworkUsage,
+    ApplicationNetworkSummary, NetworkAttributionCapabilities, NetworkAttributionStatus,
+    NetworkConnection, NetworkHistoryResponse, NetworkInterfaceDetails, NetworkStatistics,
+    NetworkTrafficOverview, ProcessNetworkDetails, ProcessNetworkHistory,
+    ProcessNetworkStreamPayload, ProcessNetworkUsage,
 };
 use processes::ProcessNetworkTracker;
 use statistics::{
@@ -86,12 +86,14 @@ pub struct AdvancedNetworkMonitor {
     last_connections: Vec<NetworkConnection>,
     last_processes: Vec<ProcessNetworkUsage>,
     last_capabilities: NetworkAttributionCapabilities,
+    last_attribution_status: NetworkAttributionStatus,
     last_overview: Option<NetworkTrafficOverview>,
     last_statistics: Option<NetworkStatistics>,
 }
 
 impl AdvancedNetworkMonitor {
     pub fn new() -> Self {
+        let (default_caps, default_status) = default_unsupported_status();
         Self {
             traffic: TrafficAggregator::new(),
             conn_tracker: ConnectionTracker::new(),
@@ -100,7 +102,8 @@ impl AdvancedNetworkMonitor {
             last_interfaces: Vec::new(),
             last_connections: Vec::new(),
             last_processes: Vec::new(),
-            last_capabilities: default_capabilities(),
+            last_capabilities: default_caps,
+            last_attribution_status: default_status,
             last_overview: None,
             last_statistics: None,
         }
@@ -134,7 +137,6 @@ impl AdvancedNetworkMonitor {
             processes,
         );
 
-        // Record background history for every individual interface (skipping whichever matches selected_interface)
         for (iface_name, (dl_spd, ul_spd, drx, dtx, _, _)) in &agg.per_iface_snapshots {
             if iface_name != &agg.selected_interface {
                 self.history.record_interface_sample(
@@ -149,7 +151,6 @@ impl AdvancedNetworkMonitor {
             }
         }
 
-        // Also keep "all" stream continuously populated even when viewing a single interface
         if agg.selected_interface != "all" {
             let mut sum_dl = 0u64;
             let mut sum_ul = 0u64;
@@ -255,8 +256,6 @@ impl AdvancedNetworkMonitor {
         }
     }
 
-    /// Lightweight update from SystemOverview loop so 24h/7d traffic history stays populated
-    /// without running expensive socket/fd scans when Network page is inactive.
     pub fn record_lightweight_tick(&mut self, net_stats: &NetworkStats, timestamp_ms: u64) {
         self.last_interfaces = net_stats.interfaces.clone();
         let agg = self.traffic.update(&net_stats.interfaces);
@@ -286,7 +285,6 @@ impl AdvancedNetworkMonitor {
         self.last_overview = Some(overview);
     }
 
-    /// Full native socket, connection, and per-process network telemetry collection.
     pub fn collect_full(&mut self, net_stats: &NetworkStats, sys: &System) -> NetworkStreamPayload {
         let now_ms = current_timestamp_ms();
         self.last_interfaces = net_stats.interfaces.clone();
@@ -294,6 +292,7 @@ impl AdvancedNetworkMonitor {
 
         let snapshot = collect_platform_sockets();
         self.last_capabilities = snapshot.capabilities.clone();
+        self.last_attribution_status = snapshot.attribution_status.clone();
 
         let connections = self.conn_tracker.build_connections(&snapshot, sys);
         let active_conns = connections
@@ -335,10 +334,99 @@ impl AdvancedNetworkMonitor {
         }
     }
 
+    pub fn build_process_stream_payload(
+        &self,
+        stream: &NetworkStreamPayload,
+    ) -> ProcessNetworkStreamPayload {
+        let now_ms = stream.overview.timestamp;
+        let summary = self.history.query_application_summary(
+            "24h",
+            15,
+            now_ms,
+            &stream.processes,
+            self.last_attribution_status.clone(),
+        );
+        ProcessNetworkStreamPayload {
+            overview: stream.overview.clone(),
+            processes: stream.processes.clone(),
+            connections: stream.connections.clone(),
+            attribution_status: self.last_attribution_status.clone(),
+            summary,
+            timestamp: now_ms,
+        }
+    }
+
+    pub fn get_attribution_status(&self) -> NetworkAttributionStatus {
+        self.last_attribution_status.clone()
+    }
+
+    pub fn get_process_usage(&self, pid: u32, sys: &System) -> Option<ProcessNetworkUsage> {
+        if let Some(live) = self.last_processes.iter().find(|p| p.pid == pid) {
+            return Some(live.clone());
+        }
+        if let Some(proc_ref) = sys.process(Pid::from_u32(pid)) {
+            let now_secs = current_timestamp_ms() / 1000;
+            let identity = self.proc_tracker.build_identity(pid, proc_ref, now_secs);
+            return Some(ProcessNetworkUsage {
+                pid,
+                name: identity.name.clone(),
+                executable_path: identity.executable_path.clone(),
+                user: None,
+                category: "app".to_string(),
+                identity,
+                icon_data_url: None,
+                download_speed_bytes_sec: if self.last_capabilities.per_process_bytes_supported {
+                    Some(0)
+                } else {
+                    None
+                },
+                upload_speed_bytes_sec: if self.last_capabilities.per_process_bytes_supported {
+                    Some(0)
+                } else {
+                    None
+                },
+                total_downloaded_bytes: if self.last_capabilities.per_process_bytes_supported {
+                    Some(0)
+                } else {
+                    None
+                },
+                total_uploaded_bytes: if self.last_capabilities.per_process_bytes_supported {
+                    Some(0)
+                } else {
+                    None
+                },
+                combined_speed_bytes_sec: if self.last_capabilities.per_process_bytes_supported {
+                    Some(0)
+                } else {
+                    None
+                },
+                combined_total_bytes: if self.last_capabilities.per_process_bytes_supported {
+                    Some(0)
+                } else {
+                    None
+                },
+                traffic_share_percent: if self.last_capabilities.per_process_bytes_supported {
+                    Some(0.0)
+                } else {
+                    None
+                },
+                is_measured: self.last_capabilities.per_process_bytes_supported,
+                measurement_source: if self.last_capabilities.per_process_bytes_supported {
+                    "kernel".to_string()
+                } else {
+                    "socket_ownership_only".to_string()
+                },
+                active_connections: 0,
+                total_sockets: 0,
+                protocols: vec![],
+                status: "idle".to_string(),
+            });
+        }
+        self.history.get_last_known_by_pid(pid)
+    }
+
     pub fn get_statistics(&self, interface_name: Option<&str>) -> Option<NetworkStatistics> {
-        let target = interface_name
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let target = interface_name.map(str::trim).filter(|s| !s.is_empty());
         if let Some(name) = target {
             if name != "all" {
                 let iface = self.last_interfaces.iter().find(|i| i.name == name)?;
@@ -428,84 +516,93 @@ impl AdvancedNetworkMonitor {
     }
 
     pub fn get_process_details(&self, pid: u32, sys: &System) -> Option<ProcessNetworkDetails> {
-        let usage = self
-            .last_processes
-            .iter()
-            .find(|p| p.pid == pid)
-            .cloned()
-            .or_else(|| {
-                sys.process(Pid::from_u32(pid)).map(|p| ProcessNetworkUsage {
-                    pid,
-                    name: p.name().to_string(),
-                    executable_path: p
-                        .exe()
-                        .map(|e| e.to_string_lossy().to_string())
-                        .filter(|s| !s.is_empty()),
-                    user: None,
-                    category: "app".to_string(),
-                    download_speed_bytes_sec: if self.last_capabilities.per_process_bytes_supported {
-                        Some(0)
-                    } else {
-                        None
-                    },
-                    upload_speed_bytes_sec: if self.last_capabilities.per_process_bytes_supported {
-                        Some(0)
-                    } else {
-                        None
-                    },
-                    total_downloaded_bytes: if self.last_capabilities.per_process_bytes_supported {
-                        Some(0)
-                    } else {
-                        None
-                    },
-                    total_uploaded_bytes: if self.last_capabilities.per_process_bytes_supported {
-                        Some(0)
-                    } else {
-                        None
-                    },
-                    combined_speed_bytes_sec: if self.last_capabilities.per_process_bytes_supported {
-                        Some(0)
-                    } else {
-                        None
-                    },
-                    combined_total_bytes: if self.last_capabilities.per_process_bytes_supported {
-                        Some(0)
-                    } else {
-                        None
-                    },
-                    traffic_share_percent: if self.last_capabilities.per_process_bytes_supported {
-                        Some(0.0)
-                    } else {
-                        None
-                    },
-                    is_measured: self.last_capabilities.per_process_bytes_supported,
-                    measurement_source: if self.last_capabilities.per_process_bytes_supported {
-                        "kernel".to_string()
-                    } else {
-                        "socket_ownership_only".to_string()
-                    },
-                    active_connections: 0,
-                    total_sockets: 0,
-                    protocols: vec![],
-                    status: "idle".to_string(),
-                })
-            })?;
+        let is_alive = sys.process(Pid::from_u32(pid)).is_some();
+        let mut usage = self.get_process_usage(pid, sys)?;
+        let terminated = !is_alive;
+        if terminated {
+            usage.download_speed_bytes_sec = usage.download_speed_bytes_sec.map(|_| 0);
+            usage.upload_speed_bytes_sec = usage.upload_speed_bytes_sec.map(|_| 0);
+            usage.combined_speed_bytes_sec = usage.combined_speed_bytes_sec.map(|_| 0);
+            usage.active_connections = 0;
+            usage.total_sockets = 0;
+            usage.status = "terminated".to_string();
+        }
 
-        let connections: Vec<NetworkConnection> = self
-            .last_connections
-            .iter()
-            .filter(|c| c.pid == Some(pid))
-            .cloned()
-            .collect();
+        let connections: Vec<NetworkConnection> = if terminated {
+            Vec::new()
+        } else {
+            self.last_connections
+                .iter()
+                .filter(|c| c.pid == Some(pid))
+                .cloned()
+                .collect()
+        };
 
-        let history = self.history.get_process_history(pid);
+        let (remote_addresses, remote_ports) = collect_unique_remote_endpoints(connections.iter());
+        let history = self
+            .history
+            .get_process_history(pid, Some(&usage.identity.instance_key));
+        let proc_hist = self.history.query_process_history(
+            "30d",
+            Some(pid),
+            Some(&usage.identity.application_key),
+            current_timestamp_ms(),
+        );
 
         Some(ProcessNetworkDetails {
+            cumulative_received_bytes: if usage.is_measured {
+                Some(
+                    usage
+                        .total_downloaded_bytes
+                        .unwrap_or(0)
+                        .max(proc_hist.total_downloaded_bytes),
+                )
+            } else {
+                None
+            },
+            cumulative_transmitted_bytes: if usage.is_measured {
+                Some(
+                    usage
+                        .total_uploaded_bytes
+                        .unwrap_or(0)
+                        .max(proc_hist.total_uploaded_bytes),
+                )
+            } else {
+                None
+            },
             usage,
             connections,
             history,
             capabilities: self.last_capabilities.clone(),
+            attribution_status: self.last_attribution_status.clone(),
+            terminated,
+            remote_addresses,
+            remote_ports,
         })
+    }
+
+    pub fn get_process_history(
+        &self,
+        period: &str,
+        pid: Option<u32>,
+        application_key: Option<&str>,
+    ) -> ProcessNetworkHistory {
+        self.history
+            .query_process_history(period, pid, application_key, current_timestamp_ms())
+    }
+
+    pub fn get_top_applications(
+        &self,
+        period: &str,
+        limit: usize,
+    ) -> ApplicationNetworkSummary {
+        self.history.query_application_summary(
+            period,
+            limit,
+            current_timestamp_ms(),
+            &self.last_processes,
+            self.last_attribution_status.clone(),
+        )
     }
 
     pub fn get_history(&self, period: &str, interface_name: Option<&str>) -> NetworkHistoryResponse {
@@ -519,38 +616,6 @@ impl AdvancedNetworkMonitor {
 
     pub fn flush_history(&mut self) {
         self.history.flush_to_disk();
-    }
-}
-
-fn collect_platform_sockets() -> PlatformSocketSnapshot {
-    #[cfg(target_os = "linux")]
-    {
-        linux::collect_linux_sockets()
-    }
-    #[cfg(target_os = "windows")]
-    {
-        windows::collect_windows_sockets()
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    {
-        PlatformSocketSnapshot {
-            sockets: Vec::new(),
-            capabilities: default_capabilities(),
-        }
-    }
-}
-
-fn default_capabilities() -> NetworkAttributionCapabilities {
-    NetworkAttributionCapabilities {
-        level: "unavailable".to_string(),
-        per_process_bytes_supported: false,
-        is_elevated: false,
-        platform_method: "Unsupported Platform".to_string(),
-        limitation_reason: Some(
-            "Per-process network attribution is currently implemented for Linux and Windows."
-                .to_string(),
-        ),
-        unreadable_process_count: 0,
     }
 }
 

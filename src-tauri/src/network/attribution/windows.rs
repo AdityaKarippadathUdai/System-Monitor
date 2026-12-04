@@ -1,4 +1,7 @@
-use super::models::{NetworkAttributionCapabilities, PlatformSocketSnapshot, RawSocketEntry};
+use super::capabilities::status_from_capabilities;
+use crate::network::models::{
+    NetworkAttributionCapabilities, PlatformSocketSnapshot, RawSocketEntry,
+};
 use std::ffi::c_void;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
@@ -121,7 +124,7 @@ pub fn collect_windows_sockets() -> PlatformSocketSnapshot {
 
     let is_elevated = estats_enabled_any || !estats_denied;
 
-    let (level, platform_method, limitation_reason) = if estats_enabled_any {
+    let (level, platform_method, limitation_reason, remediation_hint) = if estats_enabled_any {
         (
             "partial".to_string(),
             "Windows IP Helper + TCP EStats".to_string(),
@@ -129,15 +132,17 @@ pub fn collect_windows_sockets() -> PlatformSocketSnapshot {
                 "Active TCP connections measured via Windows TCP EStats (DataBytesIn/DataBytesOut). UDP and pre-closed short-lived sockets do not expose byte counters without an ETW kernel trace session."
                     .to_string(),
             ),
+            None,
         )
     } else if estats_denied {
         (
             "connections_only".to_string(),
             "Windows GetExtendedTcpTable / GetExtendedUdpTable".to_string(),
             Some(
-                "Windows TCP EStats / ETW per-process bandwidth counters require Administrator privileges. Run SysMon Pro as Administrator for per-application byte measurements; socket ownership and active connections remain live."
+                "Windows TCP EStats / ETW per-process bandwidth counters require Administrator privileges. Socket ownership and active connections remain live without fabricated bandwidth."
                     .to_string(),
             ),
+            Some("Launch SysMon Pro as Administrator to enable Windows TCP EStats per-process byte accounting.".to_string()),
         )
     } else {
         (
@@ -147,19 +152,38 @@ pub fn collect_windows_sockets() -> PlatformSocketSnapshot {
                 "No established TCP connections available for TCP EStats measurement. Socket ownership (PID, endpoints, state) is active."
                     .to_string(),
             ),
+            None,
         )
     };
 
+    let capabilities = NetworkAttributionCapabilities {
+        level,
+        per_process_bytes_supported: estats_enabled_any,
+        is_elevated,
+        platform_method,
+        limitation_reason,
+        unreadable_process_count: 0,
+    };
+
+    let kernel_support = if estats_enabled_any {
+        "IP Helper TCP/UDP tables + Per-Connection TCP EStats active".to_string()
+    } else if estats_denied {
+        "IP Helper TCP/UDP tables active; TCP EStats denied (non-Administrator token)".to_string()
+    } else {
+        "IP Helper TCP/UDP tables active; awaiting established TCP EStats stream".to_string()
+    };
+
+    let attribution_status = status_from_capabilities(
+        &capabilities,
+        true,
+        kernel_support,
+        remediation_hint,
+    );
+
     PlatformSocketSnapshot {
         sockets,
-        capabilities: NetworkAttributionCapabilities {
-            level,
-            per_process_bytes_supported: estats_enabled_any,
-            is_elevated,
-            platform_method,
-            limitation_reason,
-            unreadable_process_count: 0,
-        },
+        capabilities,
+        attribution_status,
     }
 }
 
@@ -236,7 +260,6 @@ fn try_tcp4_estats(row: &MIB_TCPROW_OWNER_PID, denied: &mut bool) -> Option<(u64
                 0,
             );
             if set_res == 5 {
-                // ERROR_ACCESS_DENIED
                 *denied = true;
                 return None;
             }

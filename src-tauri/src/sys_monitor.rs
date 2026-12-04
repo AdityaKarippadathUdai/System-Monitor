@@ -4,8 +4,10 @@ use crate::gpu::GpuMonitor;
 use crate::memory::collect_memory_stats;
 use crate::models::{KillResult, NetworkInterface, ProcessInfo, SystemOverview};
 use crate::network::models::{
-    NetworkConnection, NetworkHistoryResponse, NetworkInterfaceDetails, NetworkStatistics,
-    NetworkTrafficOverview, ProcessNetworkDetails, ProcessNetworkUsage,
+    ApplicationNetworkSummary, NetworkAttributionStatus, NetworkConnection,
+    NetworkHistoryResponse, NetworkInterfaceDetails, NetworkStatistics, NetworkTrafficOverview,
+    ProcessNetworkDetails, ProcessNetworkHistory, ProcessNetworkStreamPayload,
+    ProcessNetworkUsage,
 };
 use crate::network::{AdvancedNetworkMonitor, NetworkMonitor, NetworkStreamPayload};
 use crate::platform::{build_system_info, collect_static_platform_info, PlatformStaticInfo};
@@ -195,6 +197,24 @@ impl MonitorEngine {
         adv.collect_full(&network_stats, &sys)
     }
 
+    pub fn collect_network_streams(&self) -> (NetworkStreamPayload, ProcessNetworkStreamPayload) {
+        let network_stats = {
+            let mut networks = self.networks.lock().unwrap();
+            networks.refresh_list();
+            networks.refresh();
+            let mut net_mon = self.network_monitor.lock().unwrap();
+            net_mon.collect(&networks)
+        };
+
+        let mut sys = self.sys.lock().unwrap();
+        sys.refresh_processes();
+
+        let mut adv = self.advanced_network.lock().unwrap();
+        let stream = adv.collect_full(&network_stats, &sys);
+        let proc_stream = adv.build_process_stream_payload(&stream);
+        (stream, proc_stream)
+    }
+
     pub fn get_network_interfaces(&self) -> Vec<NetworkInterface> {
         let network_stats = {
             let mut networks = self.networks.lock().unwrap();
@@ -218,11 +238,60 @@ impl MonitorEngine {
         self.collect_network_stream().connections
     }
 
+    pub fn get_process_network_usage(&self, pid: u32) -> Option<ProcessNetworkUsage> {
+        let mut sys = self.sys.lock().unwrap();
+        sys.refresh_processes();
+        let adv = self.advanced_network.lock().unwrap();
+        if let Some(cached) = adv.get_process_usage(pid, &sys) {
+            return Some(cached);
+        }
+        drop(adv);
+        drop(sys);
+        let _ = self.collect_network_stream();
+        let sys = self.sys.lock().unwrap();
+        let adv = self.advanced_network.lock().unwrap();
+        adv.get_process_usage(pid, &sys)
+    }
+
     pub fn get_process_network_details(&self, pid: u32) -> Option<ProcessNetworkDetails> {
         let _ = self.collect_network_stream();
         let sys = self.sys.lock().unwrap();
         let adv = self.advanced_network.lock().unwrap();
         adv.get_process_details(pid, &sys)
+    }
+
+    pub fn get_process_network_history(
+        &self,
+        period: Option<String>,
+        pid: Option<u32>,
+        application_key: Option<String>,
+    ) -> ProcessNetworkHistory {
+        let p = period.unwrap_or_else(|| "24h".to_string());
+        let adv = self.advanced_network.lock().unwrap();
+        adv.get_process_history(&p, pid, application_key.as_deref())
+    }
+
+    pub fn get_top_network_processes(
+        &self,
+        period: Option<String>,
+        limit: Option<usize>,
+    ) -> ApplicationNetworkSummary {
+        let p = period.unwrap_or_else(|| "24h".to_string());
+        let lim = limit.unwrap_or(15).clamp(1, 100);
+        let adv = self.advanced_network.lock().unwrap();
+        adv.get_top_applications(&p, lim)
+    }
+
+    pub fn get_network_attribution_status(&self) -> NetworkAttributionStatus {
+        {
+            let adv = self.advanced_network.lock().unwrap();
+            if !adv.get_cached_interfaces().is_empty() {
+                return adv.get_attribution_status();
+            }
+        }
+        let _ = self.collect_network_stream();
+        let adv = self.advanced_network.lock().unwrap();
+        adv.get_attribution_status()
     }
 
     pub fn set_network_interface(&self, interface_name: String) -> String {

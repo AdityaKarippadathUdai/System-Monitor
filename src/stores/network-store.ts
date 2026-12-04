@@ -231,11 +231,51 @@ export const useNetworkStore = create<NetworkStoreState>((set, get) => ({
           uploadedDeltaBytes: 0,
           activeConnections: matchedUsage.activeConnections,
         };
+        const remoteAddresses = Array.from(
+          new Set(
+            matchedConns
+              .map((c) => c.remoteAddress)
+              .filter((a) => a && a !== '*' && a !== '0.0.0.0' && a !== '::')
+          )
+        ).sort();
+        const remotePorts = Array.from(
+          new Set(
+            matchedConns
+              .map((c) => c.remotePort)
+              .filter((p): p is number => typeof p === 'number' && p > 0)
+          )
+        ).sort((a, b) => a - b);
+
         nextDetails = {
+          ...nextDetails,
           usage: matchedUsage,
           connections: matchedConns,
           history: [...prevHist, point].slice(-180),
           capabilities: payload.overview.capabilities,
+          terminated: false,
+          cumulativeReceivedBytes: matchedUsage.isMeasured
+            ? matchedUsage.totalDownloadedBytes
+            : nextDetails?.cumulativeReceivedBytes ?? null,
+          cumulativeTransmittedBytes: matchedUsage.isMeasured
+            ? matchedUsage.totalUploadedBytes
+            : nextDetails?.cumulativeTransmittedBytes ?? null,
+          remoteAddresses,
+          remotePorts,
+        };
+      } else if (nextDetails) {
+        nextDetails = {
+          ...nextDetails,
+          terminated: true,
+          connections: [],
+          usage: {
+            ...nextDetails.usage,
+            status: 'terminated',
+            activeConnections: 0,
+            totalSockets: 0,
+            downloadSpeedBytesSec: nextDetails.usage.isMeasured ? 0 : null,
+            uploadSpeedBytesSec: nextDetails.usage.isMeasured ? 0 : null,
+            combinedSpeedBytesSec: nextDetails.usage.isMeasured ? 0 : null,
+          },
         };
       }
     }

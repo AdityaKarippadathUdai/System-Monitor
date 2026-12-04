@@ -8,18 +8,22 @@ import {
   Play,
   Eye,
   EyeOff,
+  LayoutGrid,
+  Layers,
 } from 'lucide-react';
 import { useNetworkStore } from '../stores/network-store';
+import { useApplicationNetworkStore } from '../stores/application-network-store';
 import { systemMonitorService } from '../services/systemMonitor';
 import { NetworkOverviewCards } from '../components/network/NetworkOverviewCards';
 import { NetworkTrafficChart } from '../components/network/NetworkTrafficChart';
 import { NetworkStatistics } from '../components/network/NetworkStatistics';
 import { ApplicationNetworkTable } from '../components/network/ApplicationNetworkTable';
-import { ApplicationDetailsView } from '../components/network/ApplicationDetailsView';
 import { NetworkConnectionsTable } from '../components/network/NetworkConnectionsTable';
 import { NetworkInterfacesPanel } from '../components/network/NetworkInterfacesPanel';
 import { NetworkInterfaceDetails } from '../components/network/NetworkInterfaceDetails';
 import { NetworkHistoryAnalytics } from '../components/network/NetworkHistoryAnalytics';
+import { ApplicationNetworkMonitor } from '../components/network/applications/ApplicationNetworkMonitor';
+import { ApplicationDetails } from '../components/network/applications/ApplicationDetails';
 
 const INTERVAL_OPTIONS = [
   { label: '500 ms', value: 500 },
@@ -75,14 +79,23 @@ export const NetworkPage: React.FC = () => {
     refreshSelectedInterfaceDetails,
   } = useNetworkStore();
 
+  const {
+    activeTab,
+    setActiveTab,
+    applyProcessStreamPayload,
+    refreshApplicationSummary,
+    evaluateAlerts,
+    alerts,
+  } = useApplicationNetworkStore();
+
   useEffect(() => {
-    let unlisten: (() => void) | null = null;
+    let unlistenNet: (() => void) | null = null;
+    let unlistenProcNet: (() => void) | null = null;
     let cancelled = false;
     let pollTimer: number | null = null;
     let historyTimer: number | null = null;
 
     const startMonitoring = async () => {
-      // Perform an initial sync immediately on mount if we haven't loaded yet
       if (!useNetworkStore.getState().overview) {
         await refreshAll();
       }
@@ -92,18 +105,32 @@ export const NetworkPage: React.FC = () => {
       if (cancelled || !autoRefresh) return;
 
       if (systemMonitorService.isTauriAvailable()) {
-        unlisten = await systemMonitorService.subscribeToNetworkStream((payload) => {
+        unlistenNet = await systemMonitorService.subscribeToNetworkStream((payload) => {
           if (!cancelled) {
             applyStreamPayload(payload);
           }
         });
+        unlistenProcNet = await systemMonitorService.subscribeToProcessNetworkStream((payload) => {
+          if (!cancelled) {
+            applyProcessStreamPayload(payload);
+          }
+        });
         historyTimer = window.setInterval(() => {
           void refreshHistory();
+          void refreshApplicationSummary();
         }, 10000);
       } else {
+        void refreshApplicationSummary();
         pollTimer = window.setInterval(() => {
-          void refreshAll();
+          void (async () => {
+            await refreshAll();
+            const currentProcs = useNetworkStore.getState().processes;
+            evaluateAlerts(currentProcs);
+          })();
         }, monitorIntervalMs);
+        historyTimer = window.setInterval(() => {
+          void refreshApplicationSummary();
+        }, 10000);
       }
     };
 
@@ -111,12 +138,22 @@ export const NetworkPage: React.FC = () => {
 
     return () => {
       cancelled = true;
-      if (unlisten) unlisten();
+      if (unlistenNet) unlistenNet();
+      if (unlistenProcNet) unlistenProcNet();
       if (pollTimer !== null) window.clearInterval(pollTimer);
       if (historyTimer !== null) window.clearInterval(historyTimer);
       void systemMonitorService.setNetworkMonitoringActive(false);
     };
-  }, [autoRefresh, monitorIntervalMs, applyStreamPayload, refreshAll, refreshHistory]);
+  }, [
+    autoRefresh,
+    monitorIntervalMs,
+    applyStreamPayload,
+    applyProcessStreamPayload,
+    refreshAll,
+    refreshHistory,
+    refreshApplicationSummary,
+    evaluateAlerts,
+  ]);
 
   const lastUpdatedText = lastUpdated
     ? new Date(lastUpdated).toLocaleTimeString([], {
@@ -153,6 +190,44 @@ export const NetworkPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Sub-section Tabs: Overview | Applications */}
+          <div className="inline-flex items-center bg-[#080B10] border border-[#1A2633] rounded p-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('overview');
+                if (selectedPid !== null) void selectApplication(null);
+                if (inspectedInterfaceName !== null) void inspectInterface(null);
+              }}
+              className={`px-2.5 py-1 text-[11px] font-mono-num rounded inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeTab === 'overview'
+                  ? 'bg-[#162230] text-cyan-300 font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <LayoutGrid className="w-3 h-3" />
+              <span>Overview</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('applications');
+                if (inspectedInterfaceName !== null) void inspectInterface(null);
+              }}
+              className={`px-2.5 py-1 text-[11px] font-mono-num rounded inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeTab === 'applications'
+                  ? 'bg-[#162230] text-cyan-300 font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Layers className="w-3 h-3" />
+              <span>
+                Applications
+                {alerts.length > 0 ? ` (${alerts.length})` : ''}
+              </span>
+            </button>
+          </div>
+
           {/* Interface Quick Selector */}
           {overview && overview.interfaces.length > 0 && (
             <select
@@ -238,7 +313,10 @@ export const NetworkPage: React.FC = () => {
           {/* Manual Refresh Button */}
           <button
             type="button"
-            onClick={() => void refreshAll()}
+            onClick={() => {
+              void refreshAll();
+              void refreshApplicationSummary();
+            }}
             className="px-2.5 py-1.5 rounded bg-[#101720] hover:bg-[#16202C] border border-[#1A2633] text-xs font-mono-num text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-cyan-400 ${isLoading ? 'animate-spin' : ''}`} />
@@ -286,12 +364,25 @@ export const NetworkPage: React.FC = () => {
         />
       ) : selectedPid !== null ? (
         /* Dedicated Application Details View */
-        <ApplicationDetailsView
+        <ApplicationDetails
           details={selectedAppDetails}
           isLoading={isLoadingDetails}
           unit={bandwidthUnit}
           onBack={() => void selectApplication(null)}
           onRefresh={() => void refreshSelectedAppDetails()}
+        />
+      ) : activeTab === 'applications' ? (
+        /* Phase 2: Dedicated Application Network Monitor Tab */
+        <ApplicationNetworkMonitor
+          processes={processes}
+          capabilities={overview?.capabilities}
+          unit={bandwidthUnit}
+          isRefreshing={isRefreshingProcesses}
+          onRefresh={() => {
+            void refreshProcesses();
+            void refreshApplicationSummary();
+          }}
+          onSelectApp={(pid) => void selectApplication(pid)}
         />
       ) : (
         overview && (
@@ -321,7 +412,7 @@ export const NetworkPage: React.FC = () => {
               selectedInterface={selectedInterface}
             />
 
-            {/* Application Network Usage (Preserved Core Telemetry) */}
+            {/* Application Network Usage Quick View */}
             <ApplicationNetworkTable
               processes={processes}
               capabilities={overview.capabilities}

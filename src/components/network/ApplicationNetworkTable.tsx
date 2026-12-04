@@ -341,6 +341,7 @@ export const ApplicationNetworkTable: React.FC<ApplicationNetworkTableProps> = (
                           name={proc.name}
                           executablePath={proc.executablePath}
                           category={proc.category}
+                          iconDataUrl={proc.iconDataUrl}
                           size="sm"
                         />
                         <div className="min-w-0">

@@ -1,7 +1,11 @@
-use super::models::{NetworkAttributionCapabilities, PlatformSocketSnapshot, RawSocketEntry};
+use super::capabilities::status_from_capabilities;
+use crate::network::models::{
+    NetworkAttributionCapabilities, PlatformSocketSnapshot, RawSocketEntry,
+};
 use std::collections::HashMap;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::Path;
 
 const NETLINK_SOCK_DIAG: i32 = 4;
 const SOCK_DIAG_BY_FAMILY: u16 = 20;
@@ -71,10 +75,33 @@ struct TcpByteCounters {
     tx_bytes: u64,
 }
 
+struct LinuxKernelProbe {
+    btf_supported: bool,
+    unprivileged_bpf_disabled: bool,
+    cgroup_v2: bool,
+}
+
+fn probe_linux_kernel_capabilities() -> LinuxKernelProbe {
+    let btf_supported = Path::new("/sys/kernel/btf/vmlinux").exists();
+    let unprivileged_bpf_disabled = fs::read_to_string("/proc/sys/kernel/unprivileged_bpf_disabled")
+        .ok()
+        .and_then(|s| s.trim().parse::<u8>().ok())
+        .map(|v| v != 0)
+        .unwrap_or(true);
+    let cgroup_v2 = Path::new("/sys/fs/cgroup/cgroup.controllers").exists();
+
+    LinuxKernelProbe {
+        btf_supported,
+        unprivileged_bpf_disabled,
+        cgroup_v2,
+    }
+}
+
 pub fn collect_linux_sockets() -> PlatformSocketSnapshot {
     let is_elevated = unsafe { libc::geteuid() == 0 };
     let (inode_to_pid, unreadable_process_count) = map_socket_inodes_to_pids();
     let (sock_diag_counters, sock_diag_ok) = query_netlink_tcp_counters();
+    let kernel_probe = probe_linux_kernel_capabilities();
 
     let mut sockets = Vec::new();
 
@@ -111,53 +138,85 @@ pub fn collect_linux_sockets() -> PlatformSocketSnapshot {
         &mut sockets,
     );
 
+    let kernel_support = format!(
+        "Netlink SOCK_DIAG: {}; BTF: {}; unprivileged_bpf_disabled: {}; cgroup_v2: {}",
+        if sock_diag_ok { "available" } else { "unavailable" },
+        if kernel_probe.btf_supported { "present" } else { "missing" },
+        if kernel_probe.unprivileged_bpf_disabled { "yes" } else { "no" },
+        if kernel_probe.cgroup_v2 { "yes" } else { "no" },
+    );
+
     let has_measured_tcp = sock_diag_ok && !sock_diag_counters.is_empty();
-    let (level, platform_method, limitation_reason) = if has_measured_tcp {
+    let (level, platform_method, limitation_reason, remediation_hint) = if has_measured_tcp {
         let mut notes = vec![
-            "TCP per-socket bytes measured via Linux Netlink SOCK_DIAG (tcp_info)".to_string(),
-            "UDP lacks per-socket byte counters without eBPF".to_string(),
+            "TCP per-socket bytes measured natively via Linux Netlink SOCK_DIAG (tcp_info)"
+                .to_string(),
+            "UDP/QUIC datagram sockets lack kernel per-socket byte counters without an eBPF probe"
+                .to_string(),
         ];
         if !is_elevated && unreadable_process_count > 0 {
             notes.push(format!(
-                "{} processes owned by other users require CAP_DAC_READ_SEARCH/CAP_SYS_PTRACE or root for socket-to-PID mapping",
+                "{} processes owned by other users require CAP_DAC_READ_SEARCH/CAP_SYS_PTRACE for socket-to-PID mapping",
                 unreadable_process_count
             ));
         }
+        let hint = if !is_elevated && unreadable_process_count > 0 {
+            Some("Run with CAP_DAC_READ_SEARCH,CAP_SYS_PTRACE on the binary to inspect sockets owned by other system users without full root.".to_string())
+        } else {
+            None
+        };
         (
             "partial".to_string(),
             "Linux Netlink SOCK_DIAG + /proc".to_string(),
             Some(notes.join(". ") + "."),
+            hint,
         )
     } else if sock_diag_ok {
         (
             "partial".to_string(),
             "Linux Netlink SOCK_DIAG + /proc".to_string(),
             Some(
-                "Kernel Netlink SOCK_DIAG available for TCP; no active TCP counters observed in current snapshot. UDP per-process bytes require eBPF."
+                "Kernel Netlink SOCK_DIAG is active for TCP; no active TCP counters observed in this snapshot. UDP per-process bytes require eBPF."
                     .to_string(),
             ),
+            None,
         )
     } else {
+        let hint = Some(
+            "Ensure CONFIG_INET_DIAG / CONFIG_INET_TCP_DIAG kernel modules are loaded, or grant CAP_NET_ADMIN / CAP_BPF for full accounting."
+                .to_string(),
+        );
         (
             "connections_only".to_string(),
             "Linux /proc/net + /proc/<pid>/fd".to_string(),
             Some(
-                "Netlink SOCK_DIAG tcp_info is unavailable in this environment; displaying socket ownership and connection states without fabricated per-process bandwidth."
+                "Netlink SOCK_DIAG tcp_info is unavailable in this kernel environment; showing verified socket ownership and connection states without estimating bandwidth."
                     .to_string(),
             ),
+            hint,
         )
     };
 
+    let capabilities = NetworkAttributionCapabilities {
+        level,
+        per_process_bytes_supported: sock_diag_ok,
+        is_elevated,
+        platform_method,
+        limitation_reason,
+        unreadable_process_count,
+    };
+
+    let attribution_status = status_from_capabilities(
+        &capabilities,
+        true,
+        kernel_support,
+        remediation_hint,
+    );
+
     PlatformSocketSnapshot {
         sockets,
-        capabilities: NetworkAttributionCapabilities {
-            level,
-            per_process_bytes_supported: sock_diag_ok,
-            is_elevated,
-            platform_method,
-            limitation_reason,
-            unreadable_process_count,
-        },
+        capabilities,
+        attribution_status,
     }
 }
 
@@ -228,7 +287,6 @@ fn query_netlink_family(family: u8) -> Option<HashMap<u64, TcpByteCounters>> {
             return None;
         }
 
-        // Prevent blocking forever on restricted kernels
         let tv = libc::timeval {
             tv_sec: 0,
             tv_usec: 250_000,
@@ -340,14 +398,15 @@ fn query_netlink_family(family: u8) -> Option<HashMap<u64, TcpByteCounters>> {
                         // struct tcp_info: tcpi_bytes_acked @ 120, tcpi_bytes_received @ 128
                         if attr_type == INET_DIAG_INFO && payload_end - payload_start >= 136 {
                             let payload = &data[payload_start..payload_end];
-                            let tx_bytes = u64::from_ne_bytes(payload[120..128].try_into().unwrap());
-                            let rx_bytes = u64::from_ne_bytes(payload[128..136].try_into().unwrap());
+                            let tx_bytes =
+                                u64::from_ne_bytes(payload[120..128].try_into().unwrap());
+                            let rx_bytes =
+                                u64::from_ne_bytes(payload[128..136].try_into().unwrap());
                             if inode > 0 {
                                 result.insert(inode, TcpByteCounters { rx_bytes, tx_bytes });
                             }
                         }
 
-                        // Netlink attributes are aligned to 4 bytes
                         let aligned = (nla_len + 3) & !3;
                         attr_off = attr_off.saturating_add(aligned);
                     }
@@ -418,14 +477,21 @@ fn parse_proc_net_file(
         };
 
         let is_loopback = is_loopback_ip(&local_ip)
-            && (is_loopback_ip(&remote_ip) || remote_port == 0 || remote_ip == "0.0.0.0" || remote_ip == "::");
+            && (is_loopback_ip(&remote_ip)
+                || remote_port == 0
+                || remote_ip == "0.0.0.0"
+                || remote_ip == "::");
 
         out.push(RawSocketEntry {
             protocol: protocol.to_string(),
             local_address: local_ip,
             local_port,
             remote_address: remote_ip,
-            remote_port: if remote_port == 0 { None } else { Some(remote_port) },
+            remote_port: if remote_port == 0 {
+                None
+            } else {
+                Some(remote_port)
+            },
             state,
             pid,
             uid,

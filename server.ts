@@ -678,6 +678,19 @@ app.get('/api/network/connections', async (_req, res) => {
   }
 });
 
+app.get('/api/network/process/:pid/usage', async (req, res) => {
+  const pid = Number(req.params.pid);
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return res.status(400).json({ error: 'Invalid PID' });
+  }
+  try {
+    const usage = await hostNetworkMonitor.getProcessUsage(pid);
+    res.json(usage);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to read process network usage' });
+  }
+});
+
 app.get('/api/network/process/:pid', async (req, res) => {
   const pid = Number(req.params.pid);
   if (!Number.isInteger(pid) || pid <= 0) {
@@ -688,6 +701,43 @@ app.get('/api/network/process/:pid', async (req, res) => {
     res.json(details);
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Failed to inspect process network details' });
+  }
+});
+
+app.get('/api/network/attribution-status', async (_req, res) => {
+  try {
+    await hostNetworkMonitor.collectSocketsAndProcesses();
+    res.json(hostNetworkMonitor.getAttributionStatus());
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to inspect attribution status' });
+  }
+});
+
+app.get('/api/network/applications/history', async (req, res) => {
+  try {
+    const period = String(req.query.period || '24h');
+    const limit = Math.max(1, Math.min(100, Number(req.query.limit || 15) || 15));
+    await hostNetworkMonitor.collectSocketsAndProcesses();
+    res.json(hostNetworkMonitor.getTopApplications(period, limit));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to query application network history' });
+  }
+});
+
+app.get('/api/network/applications/process-history', async (req, res) => {
+  try {
+    const period = String(req.query.period || '1h');
+    const pid = req.query.pid ? Number(req.query.pid) : undefined;
+    const applicationKey = req.query.applicationKey ? String(req.query.applicationKey) : undefined;
+    res.json(
+      hostNetworkMonitor.getProcessHistory(
+        period,
+        pid && Number.isInteger(pid) ? pid : undefined,
+        applicationKey
+      )
+    );
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to query process network history' });
   }
 });
 

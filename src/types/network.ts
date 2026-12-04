@@ -1,3 +1,26 @@
+import type {
+  ApplicationNetworkSummary,
+  NetworkAttributionStatus,
+  ProcessIdentity,
+} from './application-network';
+
+export type {
+  NetworkAttributionState,
+  NetworkAttributionStatus,
+  ProcessIdentity,
+  ApplicationTimePeriod,
+  AppUsageStatusFilter,
+  AppUsageSortField,
+  UsageWindowSummary,
+  ApplicationProcessHistorySummary,
+  ProcessNetworkHistory,
+  ApplicationNetworkSummary,
+  ApplicationAlertRule,
+  ApplicationAlertConfig,
+  ApplicationAlertKind,
+  ApplicationAlertEvent,
+} from './application-network';
+
 export type NetworkInterfaceType = 'wifi' | 'ethernet' | 'vpn' | 'virtual' | 'loopback';
 
 export interface NetworkInterface {
@@ -127,6 +150,8 @@ export interface ProcessNetworkUsage {
   executablePath: string | null;
   user: string | null;
   category: 'app' | 'background' | 'system' | string;
+  identity?: ProcessIdentity;
+  iconDataUrl?: string | null;
   downloadSpeedBytesSec: number | null;
   uploadSpeedBytesSec: number | null;
   totalDownloadedBytes: number | null;
@@ -142,7 +167,7 @@ export interface ProcessNetworkUsage {
   status: string;
 }
 
-export type NetworkTimePeriod = '1m' | '5m' | '15m' | '30m' | '1h' | '24h' | '7d';
+export type NetworkTimePeriod = '1m' | '5m' | '15m' | '30m' | '1h' | '24h' | '7d' | '30d';
 export type TrackingTotalPeriod = 'session' | '5m' | '30m' | '1h' | '24h' | '7d' | 'total';
 export type BandwidthUnit = 'B/s' | 'KB/s' | 'MB/s' | 'Bits/s' | 'Mbps' | 'bytes' | 'bits';
 
@@ -159,12 +184,17 @@ export interface NetworkHistoryPoint {
 }
 
 export interface ProcessHistorySummary {
+  applicationKey?: string;
+  instanceKey?: string;
   pid: number;
   name: string;
+  executablePath?: string | null;
   totalDownloadedBytes: number;
   totalUploadedBytes: number;
   peakDownloadBytesSec: number;
   peakUploadBytesSec: number;
+  lastSeenMs?: number;
+  sessionsCount?: number;
   isMeasured: boolean;
 }
 
@@ -184,6 +214,12 @@ export interface ProcessNetworkDetails {
   connections: NetworkConnection[];
   history: NetworkHistoryPoint[];
   capabilities: NetworkAttributionCapabilities;
+  attributionStatus?: NetworkAttributionStatus;
+  terminated?: boolean;
+  cumulativeReceivedBytes?: number | null;
+  cumulativeTransmittedBytes?: number | null;
+  remoteAddresses?: string[];
+  remotePorts?: number[];
 }
 
 export interface NetworkInterfaceDetails {
@@ -197,4 +233,13 @@ export interface NetworkStreamPayload {
   overview: NetworkTrafficOverview;
   processes: ProcessNetworkUsage[];
   connections: NetworkConnection[];
+}
+
+export interface ProcessNetworkStreamPayload {
+  overview: NetworkTrafficOverview;
+  processes: ProcessNetworkUsage[];
+  connections: NetworkConnection[];
+  attributionStatus: NetworkAttributionStatus;
+  summary: ApplicationNetworkSummary;
+  timestamp: number;
 }

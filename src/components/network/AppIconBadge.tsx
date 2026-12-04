@@ -18,6 +18,7 @@ interface AppIconBadgeProps {
   name: string;
   executablePath?: string | null;
   category?: string;
+  iconDataUrl?: string | null;
   size?: 'sm' | 'md' | 'lg';
 }
 
@@ -101,8 +102,15 @@ export const AppIconBadge: React.FC<AppIconBadgeProps> = ({
   name,
   executablePath,
   category,
+  iconDataUrl,
   size = 'md',
 }) => {
+  const [imgFailed, setImgFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    setImgFailed(false);
+  }, [iconDataUrl]);
+
   const { Icon, colorClass } = getAppVisual(name, executablePath, category);
 
   const boxSize =
@@ -113,6 +121,26 @@ export const AppIconBadge: React.FC<AppIconBadgeProps> = ({
       : 'w-8 h-8 rounded-md';
 
   const iconSize = size === 'lg' ? 'w-5 h-5' : size === 'sm' ? 'w-3.5 h-3.5' : 'w-4 h-4';
+
+  const safeDataUrl =
+    iconDataUrl && iconDataUrl.startsWith('data:image/') && !imgFailed ? iconDataUrl : null;
+
+  if (safeDataUrl) {
+    return (
+      <div
+        className={`${boxSize} bg-[#080B10] border border-[#1A2633] flex items-center justify-center shrink-0 overflow-hidden p-0.5`}
+        aria-hidden="true"
+      >
+        <img
+          src={safeDataUrl}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-contain"
+          onError={() => setImgFailed(true)}
+        />
+      </div>
+    );
+  }
 
   return (
     <div
