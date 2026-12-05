@@ -450,6 +450,9 @@ fn collect_tcp4(out: &mut Vec<RawSocketEntry>, estats_ok: &mut bool, estats_deni
                 is_loopback,
                 rx_bytes,
                 tx_bytes,
+                interface_index: None,
+                packets_rx: None,
+                packets_tx: None,
             });
         }
     }
@@ -516,6 +519,9 @@ fn collect_tcp6(out: &mut Vec<RawSocketEntry>, estats_ok: &mut bool, estats_deni
                 is_loopback,
                 rx_bytes,
                 tx_bytes,
+                interface_index: None,
+                packets_rx: None,
+                packets_tx: None,
             });
         }
     }
@@ -569,6 +575,9 @@ fn collect_udp4(out: &mut Vec<RawSocketEntry>) {
                 is_loopback,
                 rx_bytes: None,
                 tx_bytes: None,
+                interface_index: None,
+                packets_rx: None,
+                packets_tx: None,
             });
         }
     }
@@ -622,6 +631,9 @@ fn collect_udp6(out: &mut Vec<RawSocketEntry>) {
                 is_loopback,
                 rx_bytes: None,
                 tx_bytes: None,
+                interface_index: None,
+                packets_rx: None,
+                packets_tx: None,
             });
         }
     }

@@ -4,10 +4,11 @@ use crate::gpu::GpuMonitor;
 use crate::memory::collect_memory_stats;
 use crate::models::{KillResult, NetworkInterface, ProcessInfo, SystemOverview};
 use crate::network::models::{
-    ApplicationNetworkSummary, NetworkAttributionStatus, NetworkConnection,
-    NetworkHistoryResponse, NetworkInterfaceDetails, NetworkStatistics, NetworkTrafficOverview,
-    ProcessNetworkDetails, ProcessNetworkHistory, ProcessNetworkStreamPayload,
-    ProcessNetworkUsage,
+    ApplicationNetworkSummary, ConnectionDetails, ConnectionHistoryResponse,
+    ConnectionMonitoringStatus, ConnectionStatistics, ConnectionsStreamPayload,
+    NetworkAttributionStatus, NetworkConnection, NetworkHistoryResponse, NetworkInterfaceDetails,
+    NetworkStatistics, NetworkTrafficOverview, ProcessNetworkDetails, ProcessNetworkHistory,
+    ProcessNetworkStreamPayload, ProcessNetworkUsage,
 };
 use crate::network::{AdvancedNetworkMonitor, NetworkMonitor, NetworkStreamPayload};
 use crate::platform::{build_system_info, collect_static_platform_info, PlatformStaticInfo};
@@ -197,7 +198,13 @@ impl MonitorEngine {
         adv.collect_full(&network_stats, &sys)
     }
 
-    pub fn collect_network_streams(&self) -> (NetworkStreamPayload, ProcessNetworkStreamPayload) {
+    pub fn collect_network_streams(
+        &self,
+    ) -> (
+        NetworkStreamPayload,
+        ProcessNetworkStreamPayload,
+        ConnectionsStreamPayload,
+    ) {
         let network_stats = {
             let mut networks = self.networks.lock().unwrap();
             networks.refresh_list();
@@ -212,7 +219,15 @@ impl MonitorEngine {
         let mut adv = self.advanced_network.lock().unwrap();
         let stream = adv.collect_full(&network_stats, &sys);
         let proc_stream = adv.build_process_stream_payload(&stream);
-        (stream, proc_stream)
+        let conn_stream = adv
+            .build_connections_stream_payload()
+            .expect("connections stream populated by collect_full");
+        (stream, proc_stream, conn_stream)
+    }
+
+    pub fn set_network_polling_interval(&self, ms: u64) {
+        let mut adv = self.advanced_network.lock().unwrap();
+        adv.set_connection_polling_interval(ms);
     }
 
     pub fn get_network_interfaces(&self) -> Vec<NetworkInterface> {
@@ -236,6 +251,73 @@ impl MonitorEngine {
 
     pub fn get_network_connections(&self) -> Vec<NetworkConnection> {
         self.collect_network_stream().connections
+    }
+
+    pub fn get_connection_details(&self, connection_id: String) -> Option<ConnectionDetails> {
+        let adv = self.advanced_network.lock().unwrap();
+        if let Some(details) = adv.get_connection_details(&connection_id) {
+            return Some(details);
+        }
+        if !adv.get_cached_interfaces().is_empty() {
+            return None;
+        }
+        drop(adv);
+        let _ = self.collect_network_stream();
+        let adv = self.advanced_network.lock().unwrap();
+        adv.get_connection_details(&connection_id)
+    }
+
+    pub fn get_connection_history(
+        &self,
+        period: Option<String>,
+        protocol: Option<String>,
+        event_type: Option<String>,
+        application: Option<String>,
+        remote_ip: Option<String>,
+        port: Option<u16>,
+    ) -> ConnectionHistoryResponse {
+        let p = period.unwrap_or_else(|| "5m".to_string());
+        let adv = self.advanced_network.lock().unwrap();
+        adv.get_connection_history(
+            &p,
+            protocol.as_deref(),
+            event_type.as_deref(),
+            application.as_deref(),
+            remote_ip.as_deref(),
+            port,
+        )
+    }
+
+    pub fn get_listening_sockets(&self) -> Vec<NetworkConnection> {
+        let _ = self.collect_network_stream();
+        let adv = self.advanced_network.lock().unwrap();
+        adv.get_listening_sockets()
+    }
+
+    pub fn get_connection_statistics(&self) -> ConnectionStatistics {
+        let adv = self.advanced_network.lock().unwrap();
+        if !adv.get_cached_interfaces().is_empty() {
+            return adv.get_connection_statistics();
+        }
+        drop(adv);
+        let _ = self.collect_network_stream();
+        let adv = self.advanced_network.lock().unwrap();
+        adv.get_connection_statistics()
+    }
+
+    pub fn get_connection_monitoring_status(
+        &self,
+        active: bool,
+        interval_ms: u64,
+    ) -> ConnectionMonitoringStatus {
+        let adv = self.advanced_network.lock().unwrap();
+        if !adv.get_cached_interfaces().is_empty() {
+            return adv.get_connection_monitoring_status(active, interval_ms);
+        }
+        drop(adv);
+        let _ = self.collect_network_stream();
+        let adv = self.advanced_network.lock().unwrap();
+        adv.get_connection_monitoring_status(active, interval_ms)
     }
 
     pub fn get_process_network_usage(&self, pid: u32) -> Option<ProcessNetworkUsage> {

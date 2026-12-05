@@ -3,6 +3,16 @@ import type {
   NetworkAttributionStatus,
   ProcessIdentity,
 } from './application-network';
+import type {
+  ConnectionAddressFamily,
+  ConnectionEndpoint,
+  ConnectionEvent,
+  ConnectionLifecycleStatus,
+  ConnectionMonitoringStatus,
+  ConnectionProcess,
+  ConnectionSecurityIndicator,
+  ConnectionStatistics,
+} from './connection';
 
 export type {
   NetworkAttributionState,
@@ -20,6 +30,28 @@ export type {
   ApplicationAlertKind,
   ApplicationAlertEvent,
 } from './application-network';
+
+export type {
+  ConnectionAddressFamily,
+  ConnectionLifecycleStatus,
+  ConnectionSecurityIndicatorKind,
+  ConnectionEndpoint,
+  ConnectionProcess,
+  ConnectionSecurityIndicator,
+  ConnectionEventType,
+  ConnectionEvent,
+  TopAppConnectionsSummary,
+  TopRemoteEndpointSummary,
+  ConnectionStatistics,
+  ConnectionMonitoringStatus,
+  ConnectionTimePeriod,
+  ConnectionSortField,
+  ConnectionProtocolFilter,
+  ConnectionAddressFamilyFilter,
+  ConnectionStatePreset,
+  ConnectionFilterState,
+  ConnectionHistoryFilterState,
+} from './connection';
 
 export type NetworkInterfaceType = 'wifi' | 'ethernet' | 'vpn' | 'virtual' | 'loopback';
 
@@ -132,16 +164,56 @@ export interface NetworkConnection {
   processName: string;
   executablePath: string | null;
   protocol: string;
+  addressFamily?: ConnectionAddressFamily;
   localAddress: string;
   localPort: number;
   remoteAddress: string;
   remotePort: number | null;
   state: string;
   isLoopback: boolean;
+  isListening?: boolean;
+  interfaceName?: string | null;
+  createdAtMs?: number;
+  durationSeconds?: number;
+  lastSeenMs?: number;
+  status?: ConnectionLifecycleStatus | string;
   rxBytesTotal: number | null;
   txBytesTotal: number | null;
+  packetsRx?: number | null;
+  packetsTx?: number | null;
   rxSpeedBytesSec: number | null;
   txSpeedBytesSec: number | null;
+  iconDataUrl?: string | null;
+  process?: ConnectionProcess | null;
+  securityIndicators?: ConnectionSecurityIndicator[];
+  inode?: number | null;
+}
+
+export interface ConnectionDetails {
+  connection: NetworkConnection;
+  localEndpoint: ConnectionEndpoint;
+  remoteEndpoint: ConnectionEndpoint;
+  process: ConnectionProcess;
+  trafficSupported: boolean;
+  trafficLimitationNote: string | null;
+  relatedEvents: ConnectionEvent[];
+  securityIndicators: ConnectionSecurityIndicator[];
+}
+
+export interface ConnectionHistoryResponse {
+  period: string;
+  totalEvents: number;
+  events: ConnectionEvent[];
+  historyDisclaimer: string;
+}
+
+export interface ConnectionsStreamPayload {
+  connections: NetworkConnection[];
+  recentlyClosed: NetworkConnection[];
+  statistics: ConnectionStatistics;
+  monitoringStatus: ConnectionMonitoringStatus;
+  newEvents: ConnectionEvent[];
+  timestamp: number;
 }
 
 export interface ProcessNetworkUsage {

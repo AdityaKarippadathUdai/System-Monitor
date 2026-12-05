@@ -5,7 +5,9 @@ pub mod windows;
 
 use super::connections::{is_active_connection_state, make_socket_key};
 use super::icons::IconResolver;
-use super::models::{PlatformSocketSnapshot, ProcessIdentity, ProcessNetworkUsage};
+use super::models::{
+    ConnectionProcess, PlatformSocketSnapshot, ProcessIdentity, ProcessNetworkUsage,
+};
 use chrono::{DateTime, Local, TimeZone};
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -34,6 +36,87 @@ impl ProcessNetworkTracker {
             accumulators: HashMap::new(),
             icon_resolver: IconResolver::new(),
             last_sample: Instant::now(),
+        }
+    }
+
+    pub fn resolve_connection_process(
+        &mut self,
+        pid: Option<u32>,
+        uid: Option<u32>,
+        sys: &System,
+        now_secs: u64,
+    ) -> ConnectionProcess {
+        if let Some(p) = pid {
+            if let Some(proc_ref) = sys.process(Pid::from_u32(p)) {
+                let identity = self.build_identity(p, proc_ref, now_secs);
+                let user = proc_ref.user_id().and_then(|u| {
+                    self.users
+                        .get_user_by_id(u)
+                        .map(|usr| usr.name().to_string())
+                        .or_else(|| Some(u.to_string()))
+                });
+                let icon_data_url = self.icon_resolver.resolve_icon(
+                    &identity.application_key,
+                    &identity.name,
+                    identity.executable_path.as_deref(),
+                );
+                return ConnectionProcess {
+                    pid: Some(p),
+                    ppid: identity.ppid,
+                    name: identity.name,
+                    executable_path: identity.executable_path,
+                    user,
+                    start_time_secs: identity.start_time_secs,
+                    start_time_label: identity.start_time_label,
+                    uptime_seconds: identity.uptime_seconds,
+                    icon_data_url,
+                    application_key: identity.application_key,
+                    instance_key: identity.instance_key,
+                };
+            }
+            return ConnectionProcess {
+                pid: Some(p),
+                ppid: None,
+                name: format!("PID {}", p),
+                executable_path: None,
+                user: uid.map(|u| format!("UID {}", u)),
+                start_time_secs: None,
+                start_time_label: None,
+                uptime_seconds: None,
+                icon_data_url: None,
+                application_key: format!("pid-{}", p),
+                instance_key: format!("{}:0:pid-{}", p, p),
+            };
+        }
+
+        if let Some(u) = uid {
+            return ConnectionProcess {
+                pid: None,
+                ppid: None,
+                name: format!("System / UID {}", u),
+                executable_path: None,
+                user: Some(format!("UID {}", u)),
+                start_time_secs: None,
+                start_time_label: None,
+                uptime_seconds: None,
+                icon_data_url: None,
+                application_key: format!("uid-{}", u),
+                instance_key: format!("uid-{}", u),
+            };
+        }
+
+        ConnectionProcess {
+            pid: None,
+            ppid: None,
+            name: "System Kernel".to_string(),
+            executable_path: None,
+            user: None,
+            start_time_secs: None,
+            start_time_label: None,
+            uptime_seconds: None,
+            icon_data_url: None,
+            application_key: "kernel".to_string(),
+            instance_key: "kernel".to_string(),
         }
     }
 

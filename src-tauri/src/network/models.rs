@@ -121,22 +121,184 @@ pub struct NetworkInterfaceDetails {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ConnectionEndpoint {
+    pub address: String,
+    pub port: Option<u16>,
+    /// "IPv4" | "IPv6"
+    pub address_family: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionProcess {
+    pub pid: Option<u32>,
+    pub ppid: Option<u32>,
+    pub name: String,
+    pub executable_path: Option<String>,
+    pub user: Option<String>,
+    pub start_time_secs: Option<u64>,
+    pub start_time_label: Option<String>,
+    pub uptime_seconds: Option<u64>,
+    pub icon_data_url: Option<String>,
+    pub application_key: String,
+    pub instance_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionSecurityIndicator {
+    /// "new_outbound" | "new_listening_port" | "unfamiliar_remote" | "high_connection_count" | "repeated_attempts"
+    pub kind: String,
+    /// "info" | "notice"
+    pub severity: String,
+    pub title: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionEvent {
+    pub id: String,
+    pub timestamp_ms: u64,
+    /// "tcp_established" | "tcp_state_changed" | "connection_closed" | "listening_socket_opened" | "udp_endpoint_appeared" | "udp_endpoint_disappeared" | "process_changed" | "process_terminated"
+    pub event_type: String,
+    pub connection_id: String,
+    pub protocol: String,
+    pub address_family: String,
+    pub local_address: String,
+    pub local_port: u16,
+    pub remote_address: String,
+    pub remote_port: Option<u16>,
+    pub previous_state: Option<String>,
+    pub state: String,
+    pub pid: Option<u32>,
+    pub process_name: String,
+    pub executable_path: Option<String>,
+    pub interface_name: Option<String>,
+    pub duration_seconds: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopAppConnectionsSummary {
+    pub application_key: String,
+    pub name: String,
+    pub pid: Option<u32>,
+    pub executable_path: Option<String>,
+    pub active_connections: usize,
+    pub total_sockets: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopRemoteEndpointSummary {
+    pub remote_address: String,
+    pub remote_port: Option<u16>,
+    pub connections_count: usize,
+    pub applications: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionStatistics {
+    pub total_connections: usize,
+    pub tcp_total: usize,
+    pub tcp_established: usize,
+    pub listening_sockets: usize,
+    pub udp_endpoints: usize,
+    pub other_protocols: usize,
+    pub ipv4_count: usize,
+    pub ipv6_count: usize,
+    pub newly_established_count: usize,
+    pub recently_closed_count: usize,
+    pub current_activity_count: usize,
+    pub active_applications_count: usize,
+    pub top_application: Option<TopAppConnectionsSummary>,
+    pub top_remote_endpoints: Vec<TopRemoteEndpointSummary>,
+    pub state_distribution: std::collections::HashMap<String, usize>,
+    pub timestamp: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionMonitoringStatus {
+    pub active: bool,
+    pub platform_method: String,
+    pub per_connection_bytes_supported: bool,
+    pub packet_counts_supported: bool,
+    pub interface_resolution_supported: bool,
+    pub is_elevated: bool,
+    pub unreadable_process_count: usize,
+    pub limitation_reason: Option<String>,
+    pub os_notes: Vec<String>,
+    pub polling_interval_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NetworkConnection {
     pub id: String,
     pub pid: Option<u32>,
     pub process_name: String,
     pub executable_path: Option<String>,
     pub protocol: String,
+    pub address_family: String,
     pub local_address: String,
     pub local_port: u16,
     pub remote_address: String,
     pub remote_port: Option<u16>,
     pub state: String,
     pub is_loopback: bool,
+    pub is_listening: bool,
+    pub interface_name: Option<String>,
+    pub created_at_ms: u64,
+    pub duration_seconds: u64,
+    pub last_seen_ms: u64,
+    /// "current" | "new" | "recently_closed"
+    pub status: String,
     pub rx_bytes_total: Option<u64>,
     pub tx_bytes_total: Option<u64>,
+    pub packets_rx: Option<u64>,
+    pub packets_tx: Option<u64>,
     pub rx_speed_bytes_sec: Option<u64>,
     pub tx_speed_bytes_sec: Option<u64>,
+    pub icon_data_url: Option<String>,
+    pub process: Option<ConnectionProcess>,
+    pub security_indicators: Vec<ConnectionSecurityIndicator>,
+    pub inode: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionDetails {
+    pub connection: NetworkConnection,
+    pub local_endpoint: ConnectionEndpoint,
+    pub remote_endpoint: ConnectionEndpoint,
+    pub process: ConnectionProcess,
+    pub traffic_supported: bool,
+    pub traffic_limitation_note: Option<String>,
+    pub related_events: Vec<ConnectionEvent>,
+    pub security_indicators: Vec<ConnectionSecurityIndicator>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionHistoryResponse {
+    pub period: String,
+    pub total_events: usize,
+    pub events: Vec<ConnectionEvent>,
+    pub history_disclaimer: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionsStreamPayload {
+    pub connections: Vec<NetworkConnection>,
+    pub recently_closed: Vec<NetworkConnection>,
+    pub statistics: ConnectionStatistics,
+    pub monitoring_status: ConnectionMonitoringStatus,
+    pub new_events: Vec<ConnectionEvent>,
+    pub timestamp: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -299,6 +461,11 @@ pub struct RawSocketEntry {
     pub rx_bytes: Option<u64>,
     /// Measured cumulative bytes sent/acked on this socket (if provided by kernel)
     pub tx_bytes: Option<u64>,
+    /// Optional OS interface index (e.g., Linux Netlink idiag_if)
+    pub interface_index: Option<u32>,
+    /// Optional measured packet counts (None when unavailable)
+    pub packets_rx: Option<u64>,
+    pub packets_tx: Option<u64>,
 }
 
 /// Internal platform snapshot of socket ownership + optional kernel byte counters.

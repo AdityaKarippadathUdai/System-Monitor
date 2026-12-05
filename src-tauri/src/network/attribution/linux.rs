@@ -73,6 +73,7 @@ struct NlAttr {
 struct TcpByteCounters {
     rx_bytes: u64,
     tx_bytes: u64,
+    if_index: Option<u32>,
 }
 
 struct LinuxKernelProbe {
@@ -381,6 +382,11 @@ fn query_netlink_family(family: u8) -> Option<HashMap<u64, TcpByteCounters>> {
                     let diag =
                         std::ptr::read_unaligned(data[diag_offset..].as_ptr() as *const InetDiagMsg);
                     let inode = diag.idiag_inode as u64;
+                    let if_index = if diag.id.idiag_if > 0 {
+                        Some(diag.id.idiag_if)
+                    } else {
+                        None
+                    };
 
                     let mut attr_off = diag_offset + diag_size;
                     let msg_end = offset + msg_len;
@@ -403,7 +409,14 @@ fn query_netlink_family(family: u8) -> Option<HashMap<u64, TcpByteCounters>> {
                             let rx_bytes =
                                 u64::from_ne_bytes(payload[128..136].try_into().unwrap());
                             if inode > 0 {
-                                result.insert(inode, TcpByteCounters { rx_bytes, tx_bytes });
+                                result.insert(
+                                    inode,
+                                    TcpByteCounters {
+                                        rx_bytes,
+                                        tx_bytes,
+                                        if_index,
+                                    },
+                                );
                             }
                         }
 
@@ -467,13 +480,13 @@ fn parse_proc_net_file(
         let inode = cols[9].parse::<u64>().ok().filter(|&i| i > 0);
         let pid = inode.and_then(|ino| inode_to_pid.get(&ino).copied());
 
-        let (rx_bytes, tx_bytes) = if protocol.starts_with("TCP") {
+        let (rx_bytes, tx_bytes, interface_index) = if protocol.starts_with("TCP") {
             inode
                 .and_then(|ino| sock_diag.get(&ino))
-                .map(|c| (Some(c.rx_bytes), Some(c.tx_bytes)))
-                .unwrap_or((None, None))
+                .map(|c| (Some(c.rx_bytes), Some(c.tx_bytes), c.if_index))
+                .unwrap_or((None, None, None))
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         let is_loopback = is_loopback_ip(&local_ip)
@@ -499,6 +512,9 @@ fn parse_proc_net_file(
             is_loopback,
             rx_bytes,
             tx_bytes,
+            interface_index,
+            packets_rx: None,
+            packets_tx: None,
         });
     }
 }

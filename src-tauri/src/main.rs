@@ -24,7 +24,8 @@ use desktop::DesktopManager;
 use gaming::GamingManager;
 use models::{KillResult, NetworkInterface, PingResult, ProcessInfo, SystemOverview};
 use network::models::{
-    ApplicationNetworkSummary, NetworkAttributionStatus, NetworkConnection,
+    ApplicationNetworkSummary, ConnectionDetails, ConnectionHistoryResponse,
+    ConnectionMonitoringStatus, ConnectionStatistics, NetworkAttributionStatus, NetworkConnection,
     NetworkHistoryResponse, NetworkInterfaceDetails, NetworkStatistics, NetworkTrafficOverview,
     ProcessNetworkDetails, ProcessNetworkHistory, ProcessNetworkUsage,
 };
@@ -92,9 +93,9 @@ fn set_network_monitoring_active(
 ) -> bool {
     state.network_active.store(active, Ordering::Relaxed);
     if let Some(ms) = interval_ms {
-        state
-            .network_interval_ms
-            .store(ms.clamp(500, 10_000), Ordering::Relaxed);
+        let clamped = ms.clamp(500, 10_000);
+        state.network_interval_ms.store(clamped, Ordering::Relaxed);
+        state.engine.set_network_polling_interval(clamped);
     }
     active
 }
@@ -137,6 +138,67 @@ async fn get_network_connections(
     tokio::task::spawn_blocking(move || engine.get_network_connections())
         .await
         .map_err(|e| format!("Failed to gather network connections: {}", e))
+}
+
+#[tauri::command]
+async fn get_connection_details(
+    connection_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<ConnectionDetails>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_connection_details(connection_id))
+        .await
+        .map_err(|e| format!("Failed to read connection details: {}", e))
+}
+
+#[tauri::command]
+async fn get_connection_history(
+    period: Option<String>,
+    protocol: Option<String>,
+    event_type: Option<String>,
+    application: Option<String>,
+    remote_ip: Option<String>,
+    port: Option<u16>,
+    state: State<'_, AppState>,
+) -> Result<ConnectionHistoryResponse, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || {
+        engine.get_connection_history(period, protocol, event_type, application, remote_ip, port)
+    })
+    .await
+    .map_err(|e| format!("Failed to read connection history: {}", e))
+}
+
+#[tauri::command]
+async fn get_listening_sockets(
+    state: State<'_, AppState>,
+) -> Result<Vec<NetworkConnection>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_listening_sockets())
+        .await
+        .map_err(|e| format!("Failed to gather listening sockets: {}", e))
+}
+
+#[tauri::command]
+async fn get_connection_statistics(
+    state: State<'_, AppState>,
+) -> Result<ConnectionStatistics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_connection_statistics())
+        .await
+        .map_err(|e| format!("Failed to gather connection statistics: {}", e))
+}
+
+#[tauri::command]
+async fn get_connection_monitoring_status(
+    state: State<'_, AppState>,
+) -> Result<ConnectionMonitoringStatus, String> {
+    let engine = state.engine.clone();
+    let active = state.network_active.load(Ordering::Relaxed);
+    let interval_ms = state.network_interval_ms.load(Ordering::Relaxed);
+    tokio::task::spawn_blocking(move || engine.get_connection_monitoring_status(active, interval_ms))
+        .await
+        .map_err(|e| format!("Failed to inspect connection monitoring status: {}", e))
 }
 
 #[tauri::command]
@@ -759,7 +821,7 @@ fn main() {
                         }
 
                         let engine_ref = net_engine.clone();
-                        if let Ok((stream_payload, process_payload)) =
+                        if let Ok((stream_payload, process_payload, conn_payload)) =
                             tokio::task::spawn_blocking(move || {
                                 engine_ref.collect_network_streams()
                             })
@@ -768,6 +830,12 @@ fn main() {
                             let _ = net_app_handle.emit("network_metrics_stream", &stream_payload);
                             let _ = net_app_handle
                                 .emit("process_network_metrics_stream", &process_payload);
+                            let _ = net_app_handle
+                                .emit("network_connections_stream", &conn_payload);
+                            if !conn_payload.new_events.is_empty() {
+                                let _ = net_app_handle
+                                    .emit("network_connection_event", &conn_payload.new_events);
+                            }
                         }
                     }
                 });
@@ -787,6 +855,11 @@ fn main() {
             get_network_processes,
             get_process_network_usage,
             get_network_connections,
+            get_connection_details,
+            get_connection_history,
+            get_listening_sockets,
+            get_connection_statistics,
+            get_connection_monitoring_status,
             get_process_network_details,
             get_process_network_history,
             get_top_network_processes,

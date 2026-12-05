@@ -10,9 +10,11 @@ import {
   EyeOff,
   LayoutGrid,
   Layers,
+  Cable,
 } from 'lucide-react';
 import { useNetworkStore } from '../stores/network-store';
 import { useApplicationNetworkStore } from '../stores/application-network-store';
+import { useConnectionStore } from '../stores/connection-store';
 import { systemMonitorService } from '../services/systemMonitor';
 import { NetworkOverviewCards } from '../components/network/NetworkOverviewCards';
 import { NetworkTrafficChart } from '../components/network/NetworkTrafficChart';
@@ -24,6 +26,7 @@ import { NetworkInterfaceDetails } from '../components/network/NetworkInterfaceD
 import { NetworkHistoryAnalytics } from '../components/network/NetworkHistoryAnalytics';
 import { ApplicationNetworkMonitor } from '../components/network/applications/ApplicationNetworkMonitor';
 import { ApplicationDetails } from '../components/network/applications/ApplicationDetails';
+import { NetworkConnections } from '../components/network/connections/NetworkConnections';
 
 const INTERVAL_OPTIONS = [
   { label: '500 ms', value: 500 },
@@ -88,20 +91,39 @@ export const NetworkPage: React.FC = () => {
     alerts,
   } = useApplicationNetworkStore();
 
+  const {
+    connections: inspectedConnections,
+    pollingIntervalMs: connPollingMs,
+    selectedConnectionId,
+    selectConnection,
+    refreshSnapshot: refreshConnectionSnapshot,
+    applyConnectionsStream,
+    pushConnectionEvents,
+  } = useConnectionStore();
+
   useEffect(() => {
     let unlistenNet: (() => void) | null = null;
     let unlistenProcNet: (() => void) | null = null;
+    let unlistenConnStream: (() => void) | null = null;
+    let unlistenConnEvents: (() => void) | null = null;
     let cancelled = false;
     let pollTimer: number | null = null;
     let historyTimer: number | null = null;
+
+    const effectiveIntervalMs = activeTab === 'connections' ? connPollingMs : monitorIntervalMs;
 
     const startMonitoring = async () => {
       if (!useNetworkStore.getState().overview) {
         await refreshAll();
       }
+      if (activeTab === 'connections' && useConnectionStore.getState().connections.length === 0) {
+        await refreshConnectionSnapshot();
+      } else if (activeTab === 'connections' && !systemMonitorService.isTauriAvailable()) {
+        void refreshConnectionSnapshot();
+      }
       if (cancelled) return;
 
-      await systemMonitorService.setNetworkMonitoringActive(autoRefresh, monitorIntervalMs);
+      await systemMonitorService.setNetworkMonitoringActive(autoRefresh, effectiveIntervalMs);
       if (cancelled || !autoRefresh) return;
 
       if (systemMonitorService.isTauriAvailable()) {
@@ -115,6 +137,16 @@ export const NetworkPage: React.FC = () => {
             applyProcessStreamPayload(payload);
           }
         });
+        unlistenConnStream = await systemMonitorService.subscribeToConnectionsStream((payload) => {
+          if (!cancelled) {
+            applyConnectionsStream(payload);
+          }
+        });
+        unlistenConnEvents = await systemMonitorService.subscribeToConnectionEvents((events) => {
+          if (!cancelled) {
+            pushConnectionEvents(events);
+          }
+        });
         historyTimer = window.setInterval(() => {
           void refreshHistory();
           void refreshApplicationSummary();
@@ -124,10 +156,13 @@ export const NetworkPage: React.FC = () => {
         pollTimer = window.setInterval(() => {
           void (async () => {
             await refreshAll();
+            if (activeTab === 'connections') {
+              await refreshConnectionSnapshot();
+            }
             const currentProcs = useNetworkStore.getState().processes;
             evaluateAlerts(currentProcs);
           })();
-        }, monitorIntervalMs);
+        }, effectiveIntervalMs);
         historyTimer = window.setInterval(() => {
           void refreshApplicationSummary();
         }, 10000);
@@ -140,6 +175,8 @@ export const NetworkPage: React.FC = () => {
       cancelled = true;
       if (unlistenNet) unlistenNet();
       if (unlistenProcNet) unlistenProcNet();
+      if (unlistenConnStream) unlistenConnStream();
+      if (unlistenConnEvents) unlistenConnEvents();
       if (pollTimer !== null) window.clearInterval(pollTimer);
       if (historyTimer !== null) window.clearInterval(historyTimer);
       void systemMonitorService.setNetworkMonitoringActive(false);
@@ -147,11 +184,16 @@ export const NetworkPage: React.FC = () => {
   }, [
     autoRefresh,
     monitorIntervalMs,
+    activeTab,
+    connPollingMs,
     applyStreamPayload,
     applyProcessStreamPayload,
+    applyConnectionsStream,
+    pushConnectionEvents,
     refreshAll,
     refreshHistory,
     refreshApplicationSummary,
+    refreshConnectionSnapshot,
     evaluateAlerts,
   ]);
 
@@ -190,7 +232,7 @@ export const NetworkPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Sub-section Tabs: Overview | Applications */}
+          {/* Sub-section Tabs: Overview | Applications | Connections */}
           <div className="inline-flex items-center bg-[#080B10] border border-[#1A2633] rounded p-0.5">
             <button
               type="button"
@@ -198,6 +240,7 @@ export const NetworkPage: React.FC = () => {
                 setActiveTab('overview');
                 if (selectedPid !== null) void selectApplication(null);
                 if (inspectedInterfaceName !== null) void inspectInterface(null);
+                if (selectedConnectionId !== null) void selectConnection(null);
               }}
               className={`px-2.5 py-1 text-[11px] font-mono-num rounded inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'overview'
@@ -213,6 +256,7 @@ export const NetworkPage: React.FC = () => {
               onClick={() => {
                 setActiveTab('applications');
                 if (inspectedInterfaceName !== null) void inspectInterface(null);
+                if (selectedConnectionId !== null) void selectConnection(null);
               }}
               className={`px-2.5 py-1 text-[11px] font-mono-num rounded inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'applications'
@@ -224,6 +268,25 @@ export const NetworkPage: React.FC = () => {
               <span>
                 Applications
                 {alerts.length > 0 ? ` (${alerts.length})` : ''}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('connections');
+                if (selectedPid !== null) void selectApplication(null);
+                if (inspectedInterfaceName !== null) void inspectInterface(null);
+              }}
+              className={`px-2.5 py-1 text-[11px] font-mono-num rounded inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeTab === 'connections'
+                  ? 'bg-[#162230] text-cyan-300 font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Cable className="w-3 h-3" />
+              <span>
+                Connections
+                {inspectedConnections.length > 0 ? ` (${inspectedConnections.length})` : ''}
               </span>
             </button>
           </div>
@@ -316,6 +379,9 @@ export const NetworkPage: React.FC = () => {
             onClick={() => {
               void refreshAll();
               void refreshApplicationSummary();
+              if (activeTab === 'connections') {
+                void refreshConnectionSnapshot();
+              }
             }}
             className="px-2.5 py-1.5 rounded bg-[#101720] hover:bg-[#16202C] border border-[#1A2633] text-xs font-mono-num text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
@@ -383,6 +449,16 @@ export const NetworkPage: React.FC = () => {
             void refreshApplicationSummary();
           }}
           onSelectApp={(pid) => void selectApplication(pid)}
+        />
+      ) : activeTab === 'connections' ? (
+        /* Phase 3: Dedicated Network Connection Inspector Tab */
+        <NetworkConnections
+          unit={bandwidthUnit}
+          onInspectProcess={(pid) => {
+            setActiveTab('applications');
+            void selectConnection(null);
+            void selectApplication(pid);
+          }}
         />
       ) : (
         overview && (

@@ -678,6 +678,80 @@ app.get('/api/network/connections', async (_req, res) => {
   }
 });
 
+app.get('/api/network/connections/stream', async (_req, res) => {
+  try {
+    const payload = await hostNetworkMonitor.getConnectionsStreamPayload();
+    res.json(payload);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to collect connection stream' });
+  }
+});
+
+app.get('/api/network/connections/listening', async (_req, res) => {
+  try {
+    const sockets = await hostNetworkMonitor.getListeningSockets();
+    res.json(sockets);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to collect listening sockets' });
+  }
+});
+
+app.get('/api/network/connections/statistics', async (_req, res) => {
+  try {
+    const stats = await hostNetworkMonitor.getConnectionStatistics();
+    res.json(stats);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to compute connection statistics' });
+  }
+});
+
+app.get('/api/network/connections/status', async (_req, res) => {
+  try {
+    const st = await hostNetworkMonitor.getConnectionMonitoringStatus();
+    res.json(st);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to inspect connection monitoring status' });
+  }
+});
+
+app.get('/api/network/connections/history', (req, res) => {
+  try {
+    const period = req.query.period ? String(req.query.period) : '5m';
+    const protocol = req.query.protocol ? String(req.query.protocol) : undefined;
+    const eventType = req.query.eventType ? String(req.query.eventType) : undefined;
+    const application = req.query.application ? String(req.query.application) : undefined;
+    const remoteIp = req.query.remoteIp ? String(req.query.remoteIp) : undefined;
+    const rawPort = req.query.port ? Number(req.query.port) : undefined;
+    const port = rawPort && Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : undefined;
+
+    res.json(
+      hostNetworkMonitor.getConnectionHistory({
+        period,
+        protocol,
+        eventType,
+        application,
+        remoteIp,
+        port,
+      })
+    );
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to read connection history' });
+  }
+});
+
+app.get('/api/network/connections/:id', async (req, res) => {
+  try {
+    const connId = decodeURIComponent(req.params.id || '');
+    const details = await hostNetworkMonitor.getConnectionDetails(connId);
+    if (!details) {
+      return res.status(404).json({ error: `Connection "${connId}" not found or expired` });
+    }
+    res.json(details);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to read connection details' });
+  }
+});
+
 app.get('/api/network/process/:pid/usage', async (req, res) => {
   const pid = Number(req.params.pid);
   if (!Number.isInteger(pid) || pid <= 0) {

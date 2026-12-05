@@ -1,4 +1,5 @@
 pub mod attribution;
+pub mod connection_monitor;
 pub mod connections;
 pub mod history;
 pub mod icons;
@@ -10,14 +11,17 @@ pub mod traffic;
 
 use crate::models::{NetworkInterface, NetworkStats, PingResult};
 use attribution::{capabilities::default_unsupported_status, collect_platform_sockets};
-use connections::{is_active_connection_state, ConnectionTracker};
+use connection_monitor::ConnectionMonitor;
+use connections::is_active_connection_state;
 use history::{collect_unique_remote_endpoints, NetworkHistoryStore};
 use interfaces::{collect_interfaces, pick_default_active_interface};
 use models::{
-    ApplicationNetworkSummary, NetworkAttributionCapabilities, NetworkAttributionStatus,
-    NetworkConnection, NetworkHistoryResponse, NetworkInterfaceDetails, NetworkStatistics,
-    NetworkTrafficOverview, ProcessNetworkDetails, ProcessNetworkHistory,
-    ProcessNetworkStreamPayload, ProcessNetworkUsage,
+    ApplicationNetworkSummary, ConnectionDetails, ConnectionHistoryResponse,
+    ConnectionMonitoringStatus, ConnectionStatistics, ConnectionsStreamPayload,
+    NetworkAttributionCapabilities, NetworkAttributionStatus, NetworkConnection,
+    NetworkHistoryResponse, NetworkInterfaceDetails, NetworkStatistics, NetworkTrafficOverview,
+    ProcessNetworkDetails, ProcessNetworkHistory, ProcessNetworkStreamPayload,
+    ProcessNetworkUsage,
 };
 use processes::ProcessNetworkTracker;
 use statistics::{
@@ -79,7 +83,7 @@ impl NetworkMonitor {
 
 pub struct AdvancedNetworkMonitor {
     traffic: TrafficAggregator,
-    conn_tracker: ConnectionTracker,
+    conn_monitor: ConnectionMonitor,
     proc_tracker: ProcessNetworkTracker,
     history: NetworkHistoryStore,
     last_interfaces: Vec<NetworkInterface>,
@@ -89,6 +93,8 @@ pub struct AdvancedNetworkMonitor {
     last_attribution_status: NetworkAttributionStatus,
     last_overview: Option<NetworkTrafficOverview>,
     last_statistics: Option<NetworkStatistics>,
+    last_connection_stream: Option<ConnectionsStreamPayload>,
+    polling_interval_ms: u64,
 }
 
 impl AdvancedNetworkMonitor {
@@ -96,7 +102,7 @@ impl AdvancedNetworkMonitor {
         let (default_caps, default_status) = default_unsupported_status();
         Self {
             traffic: TrafficAggregator::new(),
-            conn_tracker: ConnectionTracker::new(),
+            conn_monitor: ConnectionMonitor::new(),
             proc_tracker: ProcessNetworkTracker::new(),
             history: NetworkHistoryStore::new(),
             last_interfaces: Vec::new(),
@@ -106,6 +112,8 @@ impl AdvancedNetworkMonitor {
             last_attribution_status: default_status,
             last_overview: None,
             last_statistics: None,
+            last_connection_stream: None,
+            polling_interval_ms: 2000,
         }
     }
 
@@ -116,6 +124,10 @@ impl AdvancedNetworkMonitor {
 
     pub fn set_include_virtual(&mut self, include: bool) -> bool {
         self.traffic.set_include_virtual(include)
+    }
+
+    pub fn set_connection_polling_interval(&mut self, ms: u64) {
+        self.polling_interval_ms = ms.clamp(500, 10_000);
     }
 
     fn record_all_interface_histories(
@@ -294,7 +306,16 @@ impl AdvancedNetworkMonitor {
         self.last_capabilities = snapshot.capabilities.clone();
         self.last_attribution_status = snapshot.attribution_status.clone();
 
-        let connections = self.conn_tracker.build_connections(&snapshot, sys);
+        let (connections, new_events, conn_stream) = self.conn_monitor.update(
+            &snapshot,
+            &net_stats.interfaces,
+            sys,
+            &mut self.proc_tracker,
+            now_ms,
+            self.polling_interval_ms,
+        );
+        self.history.append_connection_events(&new_events, now_ms);
+
         let active_conns = connections
             .iter()
             .filter(|c| is_active_connection_state(&c.state))
@@ -326,6 +347,7 @@ impl AdvancedNetworkMonitor {
         self.last_overview = Some(overview.clone());
         self.last_connections = connections.clone();
         self.last_processes = processes.clone();
+        self.last_connection_stream = Some(conn_stream);
 
         NetworkStreamPayload {
             overview,
@@ -354,6 +376,54 @@ impl AdvancedNetworkMonitor {
             summary,
             timestamp: now_ms,
         }
+    }
+
+    pub fn build_connections_stream_payload(&self) -> Option<ConnectionsStreamPayload> {
+        self.last_connection_stream.clone()
+    }
+
+    pub fn get_connection_details(&self, connection_id: &str) -> Option<ConnectionDetails> {
+        self.conn_monitor
+            .get_connection_details(connection_id, &self.history)
+    }
+
+    pub fn get_connection_history(
+        &self,
+        period: &str,
+        protocol: Option<&str>,
+        event_type: Option<&str>,
+        application: Option<&str>,
+        remote_ip: Option<&str>,
+        port: Option<u16>,
+    ) -> ConnectionHistoryResponse {
+        self.history.query_connection_history(
+            period,
+            current_timestamp_ms(),
+            protocol,
+            event_type,
+            application,
+            remote_ip,
+            port,
+        )
+    }
+
+    pub fn get_listening_sockets(&self) -> Vec<NetworkConnection> {
+        self.conn_monitor.get_listening_sockets()
+    }
+
+    pub fn get_connection_statistics(&self) -> ConnectionStatistics {
+        self.conn_monitor.get_statistics()
+    }
+
+    pub fn get_connection_monitoring_status(
+        &self,
+        active: bool,
+        polling_interval_ms: u64,
+    ) -> ConnectionMonitoringStatus {
+        let mut st = self.conn_monitor.get_monitoring_status();
+        st.active = active;
+        st.polling_interval_ms = polling_interval_ms;
+        st
     }
 
     pub fn get_attribution_status(&self) -> NetworkAttributionStatus {

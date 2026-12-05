@@ -1,7 +1,7 @@
 use super::models::{
-    ApplicationNetworkSummary, NetworkAttributionStatus, NetworkHistoryPoint,
-    NetworkHistoryResponse, ProcessHistorySummary, ProcessIdentity, ProcessNetworkHistory,
-    ProcessNetworkUsage, UsageWindowSummary,
+    ApplicationNetworkSummary, ConnectionEvent, ConnectionHistoryResponse,
+    NetworkAttributionStatus, NetworkHistoryPoint, NetworkHistoryResponse, ProcessHistorySummary,
+    ProcessIdentity, ProcessNetworkHistory, ProcessNetworkUsage, UsageWindowSummary,
 };
 use chrono::{DateTime, Local, TimeZone};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,7 @@ const MAX_15M_BUCKETS: usize = 672; // 7 days @ 15 min
 const MAX_PROC_SAMPLES: usize = 600;
 const MAX_APP_1M_BUCKETS: usize = 6000;
 const MAX_APP_1H_BUCKETS: usize = 15000; // 30 days @ 1h across tracked apps
+const MAX_CONNECTION_EVENTS: usize = 2500;
 const DISK_FLUSH_INTERVAL_SECS: u64 = 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +83,8 @@ struct PersistedStore {
     app_buckets_1m: Vec<PersistedAppBucket>,
     #[serde(default)]
     app_buckets_1h: Vec<PersistedAppBucket>,
+    #[serde(default)]
+    connection_events: Vec<ConnectionEvent>,
 }
 
 pub struct NetworkHistoryStore {
@@ -96,6 +99,7 @@ pub struct NetworkHistoryStore {
     app_totals: HashMap<String, PersistedAppTotal>,
     app_buckets_1m: Vec<PersistedAppBucket>,
     app_buckets_1h: Vec<PersistedAppBucket>,
+    connection_events: VecDeque<ConnectionEvent>,
     last_flush: Instant,
     dirty: bool,
 }
@@ -123,6 +127,11 @@ impl NetworkHistoryStore {
             app_totals.insert(item.application_key.clone(), item);
         }
 
+        let mut conn_events: VecDeque<ConnectionEvent> = loaded.connection_events.into();
+        while conn_events.len() > MAX_CONNECTION_EVENTS {
+            conn_events.pop_front();
+        }
+
         Self {
             storage_path,
             raw_by_iface: HashMap::new(),
@@ -135,6 +144,7 @@ impl NetworkHistoryStore {
             app_totals,
             app_buckets_1m: loaded.app_buckets_1m,
             app_buckets_1h: loaded.app_buckets_1h,
+            connection_events: conn_events,
             last_flush: Instant::now(),
             dirty: false,
         }
@@ -482,6 +492,7 @@ impl NetworkHistoryStore {
             app_totals: app_list,
             app_buckets_1m: self.app_buckets_1m.clone(),
             app_buckets_1h: self.app_buckets_1h.clone(),
+            connection_events: self.connection_events.iter().cloned().collect(),
         };
 
         if let Ok(json) = serde_json::to_string(&payload) {
@@ -492,6 +503,116 @@ impl NetworkHistoryStore {
         }
         self.last_flush = Instant::now();
         self.dirty = false;
+    }
+
+    pub fn append_connection_events(&mut self, events: &[ConnectionEvent], now_ms: u64) {
+        if events.is_empty() {
+            return;
+        }
+        let cutoff = now_ms.saturating_sub(7 * 24 * 3600 * 1000);
+        for ev in events {
+            self.connection_events.push_back(ev.clone());
+        }
+        while let Some(front) = self.connection_events.front() {
+            if front.timestamp_ms < cutoff || self.connection_events.len() > MAX_CONNECTION_EVENTS {
+                self.connection_events.pop_front();
+            } else {
+                break;
+            }
+        }
+        self.dirty = true;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_connection_history(
+        &self,
+        period: &str,
+        now_ms: u64,
+        protocol: Option<&str>,
+        event_type: Option<&str>,
+        application: Option<&str>,
+        remote_ip: Option<&str>,
+        port: Option<u16>,
+    ) -> ConnectionHistoryResponse {
+        let cutoff = period_to_cutoff(period, now_ms);
+        let proto_q = protocol
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+            .map(str::to_uppercase);
+        let event_q = event_type
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+            .map(str::to_lowercase);
+        let app_q = application
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+        let ip_q = remote_ip
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+
+        let mut filtered: Vec<ConnectionEvent> = self
+            .connection_events
+            .iter()
+            .rev()
+            .filter(|ev| ev.timestamp_ms >= cutoff)
+            .filter(|ev| match &proto_q {
+                Some(p) => ev.protocol.to_uppercase() == *p || ev.protocol.to_uppercase().starts_with(p),
+                None => true,
+            })
+            .filter(|ev| match &event_q {
+                Some(et) => ev.event_type.to_lowercase() == *et,
+                None => true,
+            })
+            .filter(|ev| match &app_q {
+                Some(aq) => {
+                    ev.process_name.to_lowercase().contains(aq)
+                        || ev
+                            .executable_path
+                            .as_deref()
+                            .unwrap_or("")
+                            .to_lowercase()
+                            .contains(aq)
+                        || ev.pid.map(|p| p.to_string() == *aq).unwrap_or(false)
+                }
+                None => true,
+            })
+            .filter(|ev| match &ip_q {
+                Some(iq) => ev.remote_address.to_lowercase().contains(iq),
+                None => true,
+            })
+            .filter(|ev| match port {
+                Some(pt) => ev.local_port == pt || ev.remote_port == Some(pt),
+                None => true,
+            })
+            .collect();
+
+        let total_events = filtered.len();
+        filtered.truncate(500);
+
+        ConnectionHistoryResponse {
+            period: period.to_string(),
+            total_events,
+            events: filtered,
+            history_disclaimer: "Events reflect differential transitions observed between polling snapshots (up to 2,500 retained entries across 7 days) and do not constitute a complete kernel socket audit.".to_string(),
+        }
+    }
+
+    pub fn related_events_for_connection(&self, conn_id: &str, pid: Option<u32>, remote_ip: &str, local_port: u16) -> Vec<ConnectionEvent> {
+        let mut out: Vec<ConnectionEvent> = self
+            .connection_events
+            .iter()
+            .rev()
+            .filter(|ev| {
+                ev.connection_id == conn_id
+                    || (ev.pid == pid && ev.local_port == local_port && ev.remote_address == remote_ip)
+            })
+            .take(25)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| b.timestamp_ms.cmp(&a.timestamp_ms));
+        out
     }
 
     pub fn get_process_history(&self, pid: u32, instance_key: Option<&str>) -> Vec<NetworkHistoryPoint> {

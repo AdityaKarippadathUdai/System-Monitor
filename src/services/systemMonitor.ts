@@ -21,6 +21,13 @@ import {
   ProcessNetworkUsage,
   ApplicationNetworkSummary,
   ApplicationTimePeriod,
+  ConnectionDetails,
+  ConnectionEvent,
+  ConnectionHistoryResponse,
+  ConnectionMonitoringStatus,
+  ConnectionStatistics,
+  ConnectionsStreamPayload,
+  ConnectionTimePeriod,
   NetworkAttributionStatus,
   NetworkStreamPayload,
   NetworkTimePeriod,
@@ -91,6 +98,25 @@ export interface ISystemMonitorService {
     period?: NetworkTimePeriod
   ): Promise<NetworkInterfaceDetails | null>;
   getNetworkHistory(period: NetworkTimePeriod, interfaceName?: string): Promise<NetworkHistoryResponse>;
+
+  // Phase 3 Connection Inspector APIs
+  subscribeToConnectionsStream(handler: (payload: ConnectionsStreamPayload) => void): Promise<UnlistenFn>;
+  subscribeToConnectionEvents(handler: (events: ConnectionEvent[]) => void): Promise<UnlistenFn>;
+  getConnectionsStreamSnapshot(): Promise<ConnectionsStreamPayload>;
+  getConnectionDetails(connectionId: string): Promise<ConnectionDetails | null>;
+  getConnectionHistory(
+    period?: ConnectionTimePeriod,
+    filters?: {
+      protocol?: string;
+      eventType?: string;
+      application?: string;
+      remoteIp?: string;
+      port?: number;
+    }
+  ): Promise<ConnectionHistoryResponse>;
+  getListeningSockets(): Promise<NetworkConnection[]>;
+  getConnectionStatistics(): Promise<ConnectionStatistics>;
+  getConnectionMonitoringStatus(): Promise<ConnectionMonitoringStatus>;
 }
 
 class RealSystemMonitorService implements ISystemMonitorService {
@@ -377,6 +403,134 @@ class RealSystemMonitorService implements ISystemMonitorService {
     if (interfaceName) params.set('iface', interfaceName);
     const res = await fetch(`/api/network/history?${params.toString()}`);
     if (!res.ok) throw new Error(`Failed to fetch network history: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async subscribeToConnectionsStream(
+    handler: (payload: ConnectionsStreamPayload) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<ConnectionsStreamPayload>(
+      'network_connections_stream',
+      handler
+    );
+  }
+
+  async subscribeToConnectionEvents(
+    handler: (events: ConnectionEvent[]) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<ConnectionEvent[]>(
+      'network_connection_event',
+      handler
+    );
+  }
+
+  async getConnectionsStreamSnapshot(): Promise<ConnectionsStreamPayload> {
+    if (this.isTauriAvailable()) {
+      const [connections, statistics, monitoringStatus] = await Promise.all([
+        this.getNetworkConnections(),
+        this.getConnectionStatistics(),
+        this.getConnectionMonitoringStatus(),
+      ]);
+      return {
+        connections,
+        recentlyClosed: [],
+        statistics,
+        monitoringStatus,
+        newEvents: [],
+        timestamp: Date.now(),
+      };
+    }
+    const res = await fetch('/api/network/connections/stream');
+    if (!res.ok) throw new Error(`Failed to fetch connection stream: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getConnectionDetails(connectionId: string): Promise<ConnectionDetails | null> {
+    if (this.isTauriAvailable()) {
+      try {
+        return await invokeTauriCommand<ConnectionDetails | null>('get_connection_details', {
+          connectionId,
+        });
+      } catch (err) {
+        console.warn('[SystemMonitor] Tauri get_connection_details fallback:', err);
+      }
+    }
+    const res = await fetch(`/api/network/connections/${encodeURIComponent(connectionId)}`);
+    if (!res.ok) return null;
+    return await res.json();
+  }
+
+  async getConnectionHistory(
+    period: ConnectionTimePeriod = '5m',
+    filters?: {
+      protocol?: string;
+      eventType?: string;
+      application?: string;
+      remoteIp?: string;
+      port?: number;
+    }
+  ): Promise<ConnectionHistoryResponse> {
+    if (this.isTauriAvailable()) {
+      try {
+        return await invokeTauriCommand<ConnectionHistoryResponse>('get_connection_history', {
+          period,
+          protocol: filters?.protocol ?? null,
+          eventType: filters?.eventType ?? null,
+          application: filters?.application ?? null,
+          remoteIp: filters?.remoteIp ?? null,
+          port: filters?.port ?? null,
+        });
+      } catch (err) {
+        console.warn('[SystemMonitor] Tauri get_connection_history fallback:', err);
+      }
+    }
+    const params = new URLSearchParams({ period });
+    if (filters?.protocol && filters.protocol !== 'ALL') params.set('protocol', filters.protocol);
+    if (filters?.eventType && filters.eventType !== 'ALL') params.set('eventType', filters.eventType);
+    if (filters?.application) params.set('application', filters.application);
+    if (filters?.remoteIp) params.set('remoteIp', filters.remoteIp);
+    if (filters?.port) params.set('port', String(filters.port));
+    const res = await fetch(`/api/network/connections/history?${params.toString()}`);
+    if (!res.ok) throw new Error(`Failed to fetch connection history: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getListeningSockets(): Promise<NetworkConnection[]> {
+    if (this.isTauriAvailable()) {
+      try {
+        return await invokeTauriCommand<NetworkConnection[]>('get_listening_sockets');
+      } catch (err) {
+        console.warn('[SystemMonitor] Tauri get_listening_sockets fallback:', err);
+      }
+    }
+    const res = await fetch('/api/network/connections/listening');
+    if (!res.ok) throw new Error(`Failed to fetch listening sockets: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getConnectionStatistics(): Promise<ConnectionStatistics> {
+    if (this.isTauriAvailable()) {
+      try {
+        return await invokeTauriCommand<ConnectionStatistics>('get_connection_statistics');
+      } catch (err) {
+        console.warn('[SystemMonitor] Tauri get_connection_statistics fallback:', err);
+      }
+    }
+    const res = await fetch('/api/network/connections/statistics');
+    if (!res.ok) throw new Error(`Failed to fetch connection statistics: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getConnectionMonitoringStatus(): Promise<ConnectionMonitoringStatus> {
+    if (this.isTauriAvailable()) {
+      try {
+        return await invokeTauriCommand<ConnectionMonitoringStatus>('get_connection_monitoring_status');
+      } catch (err) {
+        console.warn('[SystemMonitor] Tauri get_connection_monitoring_status fallback:', err);
+      }
+    }
+    const res = await fetch('/api/network/connections/status');
+    if (!res.ok) throw new Error(`Failed to fetch connection monitoring status: ${res.statusText}`);
     return await res.json();
   }
 

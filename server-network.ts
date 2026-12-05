@@ -68,22 +68,157 @@ export interface ServerPeriodTrafficTotals {
   uploadedBytes: number;
 }
 
+export interface ServerConnectionEndpoint {
+  address: string;
+  port: number | null;
+  addressFamily: string;
+}
+
+export interface ServerConnectionProcess {
+  pid: number | null;
+  ppid: number | null;
+  name: string;
+  executablePath: string | null;
+  user: string | null;
+  startTimeSecs: number | null;
+  startTimeLabel: string | null;
+  uptimeSeconds: number | null;
+  iconDataUrl: string | null;
+  applicationKey: string;
+  instanceKey: string;
+}
+
+export interface ServerConnectionSecurityIndicator {
+  kind: 'new_outbound' | 'new_listening_port' | 'unfamiliar_remote' | 'high_connection_count' | 'repeated_attempts';
+  severity: 'info' | 'notice';
+  title: string;
+  description: string;
+}
+
+export interface ServerConnectionEvent {
+  id: string;
+  timestampMs: number;
+  eventType: string;
+  connectionId: string;
+  protocol: string;
+  addressFamily: string;
+  localAddress: string;
+  localPort: number;
+  remoteAddress: string;
+  remotePort: number | null;
+  previousState: string | null;
+  state: string;
+  pid: number | null;
+  processName: string;
+  executablePath: string | null;
+  interfaceName: string | null;
+  durationSeconds: number;
+}
+
+export interface ServerTopAppConnectionsSummary {
+  applicationKey: string;
+  name: string;
+  pid: number | null;
+  executablePath: string | null;
+  activeConnections: number;
+  totalSockets: number;
+}
+
+export interface ServerTopRemoteEndpointSummary {
+  remoteAddress: string;
+  remotePort: number | null;
+  connectionsCount: number;
+  applications: string[];
+}
+
+export interface ServerConnectionStatistics {
+  totalConnections: number;
+  tcpTotal: number;
+  tcpEstablished: number;
+  listeningSockets: number;
+  udpEndpoints: number;
+  otherProtocols: number;
+  ipv4Count: number;
+  ipv6Count: number;
+  newlyEstablishedCount: number;
+  recentlyClosedCount: number;
+  currentActivityCount: number;
+  activeApplicationsCount: number;
+  topApplication: ServerTopAppConnectionsSummary | null;
+  topRemoteEndpoints: ServerTopRemoteEndpointSummary[];
+  stateDistribution: Record<string, number>;
+  timestamp: number;
+}
+
+export interface ServerConnectionMonitoringStatus {
+  active: boolean;
+  platformMethod: string;
+  perConnectionBytesSupported: boolean;
+  packetCountsSupported: boolean;
+  interfaceResolutionSupported: boolean;
+  isElevated: boolean;
+  unreadableProcessCount: number;
+  limitationReason: string | null;
+  osNotes: string[];
+  pollingIntervalMs: number;
+}
+
 export interface ServerNetworkConnection {
   id: string;
   pid: number | null;
   processName: string;
   executablePath: string | null;
   protocol: string;
+  addressFamily: string;
   localAddress: string;
   localPort: number;
   remoteAddress: string;
   remotePort: number | null;
   state: string;
   isLoopback: boolean;
+  isListening: boolean;
+  interfaceName: string | null;
+  createdAtMs: number;
+  durationSeconds: number;
+  lastSeenMs: number;
+  status: 'current' | 'new' | 'recently_closed';
   rxBytesTotal: number | null;
   txBytesTotal: number | null;
+  packetsRx: number | null;
+  packetsTx: number | null;
   rxSpeedBytesSec: number | null;
   txSpeedBytesSec: number | null;
+  iconDataUrl: string | null;
+  process: ServerConnectionProcess | null;
+  securityIndicators: ServerConnectionSecurityIndicator[];
+  inode: number | null;
+}
+
+export interface ServerConnectionDetails {
+  connection: ServerNetworkConnection;
+  localEndpoint: ServerConnectionEndpoint;
+  remoteEndpoint: ServerConnectionEndpoint;
+  process: ServerConnectionProcess;
+  trafficSupported: boolean;
+  trafficLimitationNote: string | null;
+  relatedEvents: ServerConnectionEvent[];
+  securityIndicators: ServerConnectionSecurityIndicator[];
+}
+
+export interface ServerConnectionHistoryResponse {
+  period: string;
+  totalEvents: number;
+  events: ServerConnectionEvent[];
+  historyDisclaimer: string;
+}
+
+export interface ServerConnectionsStreamPayload {
+  connections: ServerNetworkConnection[];
+  recentlyClosed: ServerNetworkConnection[];
+  statistics: ServerConnectionStatistics;
+  monitoringStatus: ServerConnectionMonitoringStatus;
+  newEvents: ServerConnectionEvent[];
+  timestamp: number;
 }
 
 export interface ServerNetworkAttributionStatus {
@@ -274,6 +409,11 @@ const MAX_1M_BUCKETS = 1440;
 const MAX_15M_BUCKETS = 672;
 const MAX_APP_1M_BUCKETS = 1440;
 const MAX_APP_1H_BUCKETS = 720;
+const MAX_CONNECTION_EVENTS = 2500;
+const NEW_CONNECTION_BADGE_MS = 12_000;
+const RECENTLY_CLOSED_TTL_MS = 120_000;
+const MAX_RECENTLY_CLOSED = 300;
+const ATTEMPT_WINDOW_MS = 60_000;
 const HISTORY_FILE = path.join(process.cwd(), 'tmp', 'network-history.json');
 
 export function classifyNetworkInterface(iface: si.Systeminformation.NetworkInterfacesData): 'wifi' | 'ethernet' | 'vpn' | 'virtual' | 'loopback' {
@@ -325,13 +465,48 @@ function isIncludedInAggregate(iface: ServerNetworkInterface, includeVirtual: bo
 }
 
 function isActiveState(state: string): boolean {
-  return ['ESTABLISHED', 'SYN_SENT', 'SYN_RECV', 'FIN_WAIT1', 'FIN_WAIT2', 'CLOSE_WAIT', 'ACTIVE'].includes(
-    state.toUpperCase()
-  );
+  return [
+    'ESTABLISHED',
+    'SYN_SENT',
+    'SYN_RECEIVED',
+    'SYN_RECV',
+    'SYN_RCVD',
+    'FIN_WAIT_1',
+    'FIN_WAIT1',
+    'FIN_WAIT_2',
+    'FIN_WAIT2',
+    'CLOSE_WAIT',
+    'ACTIVE',
+  ].includes(state.toUpperCase());
+}
+
+function isWildcardRemote(ip: string): boolean {
+  return !ip || ip === '*' || ip === '0.0.0.0' || ip === '::';
 }
 
 function isLoopbackIp(ip: string): boolean {
   return ip === '127.0.0.1' || ip === '::1' || ip.startsWith('127.');
+}
+
+function normalizeState(protocol: string, rawState: string): string {
+  const up = (rawState || 'UNKNOWN').toUpperCase();
+  if (protocol.startsWith('UDP')) {
+    return up === 'ESTABLISHED' || up === 'UDP_CONNECTED' ? 'UDP_CONNECTED' : 'STATELESS';
+  }
+  switch (up) {
+    case 'SYN_RECV':
+    case 'SYN_RCVD':
+      return 'SYN_RECEIVED';
+    case 'FIN_WAIT1':
+      return 'FIN_WAIT_1';
+    case 'FIN_WAIT2':
+      return 'FIN_WAIT_2';
+    case 'CLOSE':
+    case 'DELETE_TCB':
+      return 'CLOSED';
+    default:
+      return up;
+  }
 }
 
 function formatTsLabel(tsMs: number, includeDay = false): string {
@@ -445,8 +620,61 @@ class HostNetworkMonitor {
   private cachedInterfaces: ServerNetworkInterface[] = [];
   private cachedActiveInterface = 'N/A';
   private cachedConnections: ServerNetworkConnection[] = [];
+  private cachedRecentlyClosed: ServerNetworkConnection[] = [];
   private cachedProcesses: ServerProcessNetworkUsage[] = [];
   private cachedStatistics: ServerNetworkStatistics | null = null;
+
+  private connectionsInitialized = false;
+  private trackedConnections = new Map<
+    string,
+    {
+      firstSeenMs: number;
+      newUntilMs: number;
+      lastSeenMs: number;
+      state: string;
+      pid: number | null;
+      instanceKey: string;
+      connection: ServerNetworkConnection;
+    }
+  >();
+  private baselineRemotes = new Set<string>();
+  private knownRemotes = new Set<string>();
+  private baselineListeningPorts = new Set<string>();
+  private attemptTimestamps = new Map<string, number[]>();
+  private connectionEvents: ServerConnectionEvent[] = [];
+  private connEventSeq = 0;
+  private lastConnectionStatistics: ServerConnectionStatistics = {
+    totalConnections: 0,
+    tcpTotal: 0,
+    tcpEstablished: 0,
+    listeningSockets: 0,
+    udpEndpoints: 0,
+    otherProtocols: 0,
+    ipv4Count: 0,
+    ipv6Count: 0,
+    newlyEstablishedCount: 0,
+    recentlyClosedCount: 0,
+    currentActivityCount: 0,
+    activeApplicationsCount: 0,
+    topApplication: null,
+    topRemoteEndpoints: [],
+    stateDistribution: {},
+    timestamp: Date.now(),
+  };
+  private lastConnectionMonitoringStatus: ServerConnectionMonitoringStatus = {
+    active: true,
+    platformMethod: os.platform() === 'linux' ? 'Host /proc/net + /proc/<pid>/fd' : 'Host systeminformation Socket Table',
+    perConnectionBytesSupported: false,
+    packetCountsSupported: false,
+    interfaceResolutionSupported: true,
+    isElevated: typeof process.getuid === 'function' ? process.getuid() === 0 : false,
+    unreadableProcessCount: 0,
+    limitationReason:
+      'Web Host API mode inspects OS socket tables and process ownership without fabricating per-connection byte/packet counters. Native Tauri builds unlock Linux Netlink SOCK_DIAG and Windows Admin TCP EStats byte accounting.',
+    osNotes: [],
+    pollingIntervalMs: 2000,
+  };
+  private lastConnectionEventsBatch: ServerConnectionEvent[] = [];
   private cachedCapabilities: ServerNetworkCapabilities = {
     level: 'connections_only',
     perProcessBytesSupported: false,
@@ -490,6 +718,9 @@ class HostNetworkMonitor {
             }
           }
         }
+        if (Array.isArray(parsed?.connectionEvents)) {
+          this.connectionEvents = parsed.connectionEvents.slice(-MAX_CONNECTION_EVENTS);
+        }
       }
     } catch {
       // ignore corrupted cache
@@ -510,6 +741,7 @@ class HostNetworkMonitor {
           appBuckets1m: this.appBuckets1m,
           appBuckets1h: this.appBuckets1h,
           procHistoryByApp: Object.fromEntries(this.procHistoryByApp.entries()),
+          connectionEvents: this.connectionEvents.slice(-MAX_CONNECTION_EVENTS),
         }),
         'utf8'
       );
@@ -1072,7 +1304,29 @@ class HostNetworkMonitor {
       });
     }
 
-    let connections: ServerNetworkConnection[] = [];
+    interface RawServerSocket {
+      key: string;
+      pid: number | null;
+      uidLabel: string | null;
+      processName: string;
+      executablePath: string | null;
+      protocol: string;
+      addressFamily: string;
+      localAddress: string;
+      localPort: number;
+      remoteAddress: string;
+      remotePort: number | null;
+      state: string;
+      isLoopback: boolean;
+      isListening: boolean;
+      inode: number | null;
+    }
+
+    if (this.cachedInterfaces.length === 0) {
+      await this.collectInterfaces().catch(() => null);
+    }
+
+    const rawSockets: RawServerSocket[] = [];
     let unreadableCount = 0;
 
     if (os.platform() === 'linux') {
@@ -1126,38 +1380,43 @@ class HostNetworkMonitor {
               const remote = parseHexEndpoint(cols[2], file.isV6);
               if (!local || !remote) continue;
 
-              const state = file.protocol.startsWith('UDP')
+              const rawState = file.protocol.startsWith('UDP')
                 ? cols[3] === '01'
-                  ? 'ESTABLISHED'
-                  : 'UNCONN'
+                  ? 'UDP_CONNECTED'
+                  : 'STATELESS'
                 : mapLinuxTcpState(cols[3]);
+              const state = normalizeState(file.protocol, rawState);
 
               const uid = cols[7];
-              const inode = cols[9];
-              const pid = inode && inode !== '0' ? inodeToPid.get(inode) ?? null : null;
+              const inodeStr = cols[9];
+              const inodeNum = inodeStr && /^\d+$/.test(inodeStr) ? Number(inodeStr) : null;
+              const pid = inodeStr && inodeStr !== '0' ? inodeToPid.get(inodeStr) ?? null : null;
               const pInfo = pid !== null ? procMap.get(pid) : undefined;
               const processName = pInfo?.name || (pid !== null ? `PID ${pid}` : `UID ${uid}`);
 
               const loopback =
                 isLoopbackIp(local.address) &&
                 (isLoopbackIp(remote.address) || remote.port === 0 || remote.address === '0.0.0.0' || remote.address === '::');
+              const addressFamily = file.isV6 || local.address.includes(':') || remote.address.includes(':') ? 'IPv6' : 'IPv4';
 
-              connections.push({
-                id: `${file.protocol}:${pid ?? 0}:${inode || `${local.address}:${local.port}-${remote.address}:${remote.port}`}`,
+              rawSockets.push({
+                key: inodeNum && inodeNum > 0
+                  ? `${file.protocol}:ino-${inodeNum}`
+                  : `${file.protocol}:${pid ?? 0}:${local.address}:${local.port}:${remote.address}:${remote.port}`,
                 pid,
+                uidLabel: uid ? `UID ${uid}` : null,
                 processName,
                 executablePath: pInfo?.path || null,
                 protocol: file.protocol,
+                addressFamily,
                 localAddress: local.address,
                 localPort: local.port,
                 remoteAddress: remote.address,
                 remotePort: remote.port === 0 ? null : remote.port,
                 state,
                 isLoopback: loopback,
-                rxBytesTotal: null,
-                txBytesTotal: null,
-                rxSpeedBytesSec: null,
-                txSpeedBytesSec: null,
+                isListening: state === 'LISTEN',
+                inode: inodeNum,
               });
             }
           } catch {
@@ -1167,9 +1426,10 @@ class HostNetworkMonitor {
       );
     }
 
-    if (connections.length === 0) {
+    if (rawSockets.length === 0) {
       const siConns = await si.networkConnections().catch(() => []);
-      connections = (Array.isArray(siConns) ? siConns : []).map((c, idx) => {
+      for (let idx = 0; idx < (Array.isArray(siConns) ? siConns : []).length; idx++) {
+        const c = siConns[idx];
         const pid = typeof c.pid === 'number' && c.pid > 0 ? c.pid : null;
         const pInfo = pid !== null ? procMap.get(pid) : undefined;
         const localPort = Number(c.localPort) || 0;
@@ -1177,24 +1437,27 @@ class HostNetworkMonitor {
         const remotePort = Number.isFinite(remotePortRaw) && remotePortRaw > 0 ? remotePortRaw : null;
         const localAddr = c.localAddress || '0.0.0.0';
         const remoteAddr = c.peerAddress || '*';
-        return {
-          id: `${c.protocol || 'TCP'}:${pid ?? 0}:${localAddr}:${localPort}-${remoteAddr}:${remotePort ?? 0}:${idx}`,
+        const protocol = (c.protocol || 'TCP').toUpperCase();
+        const state = normalizeState(protocol, (c.state || 'UNKNOWN').toUpperCase());
+        const addressFamily = protocol.endsWith('6') || localAddr.includes(':') || remoteAddr.includes(':') ? 'IPv6' : 'IPv4';
+        rawSockets.push({
+          key: `${protocol}:${pid ?? 0}:${localAddr}:${localPort}-${remoteAddr}:${remotePort ?? 0}:${idx}`,
           pid,
+          uidLabel: null,
           processName: c.process || pInfo?.name || (pid ? `PID ${pid}` : 'System'),
           executablePath: pInfo?.path || null,
-          protocol: (c.protocol || 'TCP').toUpperCase(),
+          protocol,
+          addressFamily,
           localAddress: localAddr,
           localPort,
           remoteAddress: remoteAddr,
           remotePort,
-          state: (c.state || 'UNKNOWN').toUpperCase(),
+          state,
           isLoopback: isLoopbackIp(localAddr) && (isLoopbackIp(remoteAddr) || remotePort === null),
-          rxBytesTotal: null,
-          txBytesTotal: null,
-          rxSpeedBytesSec: null,
-          txSpeedBytesSec: null,
-        };
-      });
+          isListening: state === 'LISTEN',
+          inode: null,
+        });
+      }
     }
 
     const getLinuxBootTimeSecs = async (): Promise<number | null> => {
@@ -1331,30 +1594,31 @@ class HostNetworkMonitor {
       }
     >();
 
-    for (const conn of connections) {
-      if (conn.pid === null || conn.pid <= 0) continue;
-      let entry = grouped.get(conn.pid);
+    for (const sock of rawSockets) {
+      if (sock.pid === null || sock.pid <= 0) continue;
+      let entry = grouped.get(sock.pid);
       if (!entry) {
-        const pInfo = procMap.get(conn.pid);
+        const pInfo = procMap.get(sock.pid);
         entry = {
-          name: pInfo?.name || conn.processName,
-          executablePath: pInfo?.path || conn.executablePath,
+          name: pInfo?.name || sock.processName,
+          executablePath: pInfo?.path || sock.executablePath,
           user: pInfo?.user || null,
           activeConnections: 0,
           totalSockets: 0,
           protocols: new Set<string>(),
         };
-        grouped.set(conn.pid, entry);
+        grouped.set(sock.pid, entry);
       }
       entry.totalSockets += 1;
-      if (isActiveState(conn.state)) {
+      if (isActiveState(sock.state)) {
         entry.activeConnections += 1;
       }
-      entry.protocols.add(conn.protocol.replace(/6$/, ''));
+      entry.protocols.add(sock.protocol.replace(/6$/, ''));
     }
 
     const nowSecs = Math.floor(Date.now() / 1000);
     const bootTimeSecs = await getLinuxBootTimeSecs();
+    const connProcByPid = new Map<number, ServerConnectionProcess>();
 
     const processes: ServerProcessNetworkUsage[] = await Promise.all(
       Array.from(grouped.entries()).map(async ([pid, g]) => {
@@ -1411,6 +1675,20 @@ class HostNetworkMonitor {
         };
 
         const iconDataUrl = await resolveLinuxIconDataUrl(g.name, executablePath);
+        connProcByPid.set(pid, {
+          pid,
+          ppid,
+          name: g.name,
+          executablePath,
+          user: g.user,
+          startTimeSecs,
+          startTimeLabel,
+          uptimeSeconds,
+          iconDataUrl,
+          applicationKey,
+          instanceKey,
+        });
+
         const lower = g.name.toLowerCase();
         const category: 'app' | 'background' | 'system' =
           pid <= 4 || g.user === 'root' || lower.includes('systemd')
@@ -1444,8 +1722,341 @@ class HostNetworkMonitor {
       })
     );
 
+    const resolveInterfaceName = (localAddress: string): string | null => {
+      if (isWildcardRemote(localAddress)) return null;
+      const found = this.cachedInterfaces.find(
+        (iface) => iface.ip4 === localAddress || iface.ip6 === localAddress
+      );
+      if (found) return found.name;
+      if (isLoopbackIp(localAddress)) {
+        return this.cachedInterfaces.find((i) => i.type === 'loopback')?.name || 'lo';
+      }
+      return null;
+    };
+
+    const nowMs = Date.now();
+    const attemptCutoff = nowMs - ATTEMPT_WINDOW_MS;
+    for (const [k, list] of Array.from(this.attemptTimestamps.entries())) {
+      const pruned = list.filter((t) => t >= attemptCutoff);
+      if (pruned.length === 0) this.attemptTimestamps.delete(k);
+      else this.attemptTimestamps.set(k, pruned);
+    }
+
+    const appSocketCounts = new Map<string, number>();
+    const pendingRaw = rawSockets.map((sock) => {
+      const procInfo: ServerConnectionProcess =
+        (sock.pid !== null ? connProcByPid.get(sock.pid) : undefined) || {
+          pid: sock.pid,
+          ppid: null,
+          name: sock.processName,
+          executablePath: sock.executablePath,
+          user: sock.uidLabel,
+          startTimeSecs: null,
+          startTimeLabel: null,
+          uptimeSeconds: null,
+          iconDataUrl: null,
+          applicationKey: sock.processName.toLowerCase(),
+          instanceKey: `${sock.pid ?? 0}:0:${sock.processName.toLowerCase()}`,
+        };
+      appSocketCounts.set(procInfo.applicationKey, (appSocketCounts.get(procInfo.applicationKey) || 0) + 1);
+      return { sock, procInfo };
+    });
+
+    const seenKeys = new Map<string, number>();
+    const nextTracked = new Map<
+      string,
+      {
+        firstSeenMs: number;
+        newUntilMs: number;
+        lastSeenMs: number;
+        state: string;
+        pid: number | null;
+        instanceKey: string;
+        connection: ServerNetworkConnection;
+      }
+    >();
+    const newEvents: ServerConnectionEvent[] = [];
+    const makeConnEvent = (
+      eventType: string,
+      connId: string,
+      sock: RawServerSocket,
+      previousState: string | null,
+      state: string,
+      procName: string,
+      exePath: string | null,
+      ifaceName: string | null,
+      durationSeconds: number
+    ): ServerConnectionEvent => {
+      this.connEventSeq += 1;
+      return {
+        id: `ce-${nowMs}-${this.connEventSeq}`,
+        timestampMs: nowMs,
+        eventType,
+        connectionId: connId,
+        protocol: sock.protocol,
+        addressFamily: sock.addressFamily,
+        localAddress: sock.localAddress,
+        localPort: sock.localPort,
+        remoteAddress: sock.remoteAddress,
+        remotePort: sock.remotePort,
+        previousState,
+        state,
+        pid: sock.pid,
+        processName: procName,
+        executablePath: exePath,
+        interfaceName: ifaceName,
+        durationSeconds,
+      };
+    };
+
+    const connections: ServerNetworkConnection[] = pendingRaw.map(({ sock, procInfo }) => {
+      const dup = seenKeys.get(sock.key) || 0;
+      seenKeys.set(sock.key, dup + 1);
+      const connId = dup === 0 ? sock.key : `${sock.key}:#${dup}`;
+      const ifaceName = resolveInterfaceName(sock.localAddress);
+
+      let firstSeenMs = nowMs;
+      let newUntilMs = nowMs;
+      let status: 'current' | 'new' | 'recently_closed' = 'current';
+
+      const prev = this.trackedConnections.get(connId);
+      if (prev) {
+        if (this.connectionsInitialized) {
+          if (prev.pid !== sock.pid || prev.instanceKey !== procInfo.instanceKey) {
+            newEvents.push(
+              makeConnEvent(
+                'process_changed',
+                connId,
+                sock,
+                prev.state,
+                sock.state,
+                procInfo.name,
+                procInfo.executablePath,
+                ifaceName,
+                Math.floor(Math.max(0, nowMs - prev.firstSeenMs) / 1000)
+              )
+            );
+          } else if (!sock.protocol.startsWith('UDP') && prev.state !== sock.state) {
+            newEvents.push(
+              makeConnEvent(
+                sock.state === 'ESTABLISHED' ? 'tcp_established' : 'tcp_state_changed',
+                connId,
+                sock,
+                prev.state,
+                sock.state,
+                procInfo.name,
+                procInfo.executablePath,
+                ifaceName,
+                Math.floor(Math.max(0, nowMs - prev.firstSeenMs) / 1000)
+              )
+            );
+          }
+        }
+        firstSeenMs = prev.firstSeenMs;
+        newUntilMs = prev.newUntilMs;
+        status = this.connectionsInitialized && nowMs <= prev.newUntilMs ? 'new' : 'current';
+      } else if (!this.connectionsInitialized) {
+        if (!sock.isListening && !sock.isLoopback && !isWildcardRemote(sock.remoteAddress)) {
+          this.baselineRemotes.add(sock.remoteAddress);
+          this.knownRemotes.add(sock.remoteAddress);
+        }
+        if (sock.isListening) {
+          this.baselineListeningPorts.add(`${sock.protocol}:${sock.localPort}`);
+        }
+      } else {
+        const evType = sock.protocol.startsWith('UDP')
+          ? 'udp_endpoint_appeared'
+          : sock.isListening
+          ? 'listening_socket_opened'
+          : sock.state === 'ESTABLISHED'
+          ? 'tcp_established'
+          : 'tcp_state_changed';
+
+        newEvents.push(
+          makeConnEvent(evType, connId, sock, null, sock.state, procInfo.name, procInfo.executablePath, ifaceName, 0)
+        );
+        if (!sock.isListening && !sock.isLoopback && !isWildcardRemote(sock.remoteAddress)) {
+          const attKey = `${procInfo.applicationKey}|${sock.remoteAddress}:${sock.remotePort ?? 0}`;
+          const list = this.attemptTimestamps.get(attKey) || [];
+          list.push(nowMs);
+          this.attemptTimestamps.set(attKey, list);
+        }
+        newUntilMs = nowMs + NEW_CONNECTION_BADGE_MS;
+        status = 'new';
+      }
+
+      const durationSeconds = Math.floor(Math.max(0, nowMs - firstSeenMs) / 1000);
+      const securityIndicators: ServerConnectionSecurityIndicator[] = [];
+      const hasRemote = !sock.isListening && !sock.isLoopback && !isWildcardRemote(sock.remoteAddress);
+      if (this.connectionsInitialized && hasRemote) {
+        if (status === 'new' && !this.baselineRemotes.has(sock.remoteAddress)) {
+          securityIndicators.push({
+            kind: 'new_outbound',
+            severity: 'info',
+            title: 'New Outbound Endpoint',
+            description: `${procInfo.name} opened a new connection to ${sock.remoteAddress}:${sock.remotePort ?? 0}.`,
+          });
+        }
+        if (!this.knownRemotes.has(sock.remoteAddress)) {
+          securityIndicators.push({
+            kind: 'unfamiliar_remote',
+            severity: 'notice',
+            title: 'Newly Observed Remote IP',
+            description: `Remote host ${sock.remoteAddress} was not present in the initial session baseline.`,
+          });
+        }
+        const attKey = `${procInfo.applicationKey}|${sock.remoteAddress}:${sock.remotePort ?? 0}`;
+        const attList = this.attemptTimestamps.get(attKey);
+        if (attList && attList.length >= 3) {
+          securityIndicators.push({
+            kind: 'repeated_attempts',
+            severity: 'notice',
+            title: 'Repeated Connection Attempts',
+            description: `${procInfo.name} initiated ${attList.length} connections to ${sock.remoteAddress}:${sock.remotePort ?? 0} in the last 60s.`,
+          });
+        }
+      }
+
+      if (
+        this.connectionsInitialized &&
+        sock.isListening &&
+        status === 'new' &&
+        !this.baselineListeningPorts.has(`${sock.protocol}:${sock.localPort}`)
+      ) {
+        securityIndicators.push({
+          kind: 'new_listening_port',
+          severity: 'notice',
+          title: 'New Listening Port',
+          description: `${procInfo.name} started listening on ${sock.protocol} port ${sock.localPort}.`,
+        });
+      }
+
+      const appTotal = appSocketCounts.get(procInfo.applicationKey) || 0;
+      if (appTotal >= 25) {
+        securityIndicators.push({
+          kind: 'high_connection_count',
+          severity: 'info',
+          title: 'High Process Socket Count',
+          description: `${procInfo.name} currently holds ${appTotal} open sockets/connections.`,
+        });
+      }
+
+      const conn: ServerNetworkConnection = {
+        id: connId,
+        pid: sock.pid,
+        processName: procInfo.name,
+        executablePath: procInfo.executablePath,
+        protocol: sock.protocol,
+        addressFamily: sock.addressFamily,
+        localAddress: sock.localAddress,
+        localPort: sock.localPort,
+        remoteAddress: sock.remoteAddress,
+        remotePort: sock.remotePort,
+        state: sock.state,
+        isLoopback: sock.isLoopback,
+        isListening: sock.isListening,
+        interfaceName: ifaceName,
+        createdAtMs: firstSeenMs,
+        durationSeconds,
+        lastSeenMs: nowMs,
+        status,
+        rxBytesTotal: null,
+        txBytesTotal: null,
+        packetsRx: null,
+        packetsTx: null,
+        rxSpeedBytesSec: null,
+        txSpeedBytesSec: null,
+        iconDataUrl: procInfo.iconDataUrl,
+        process: procInfo,
+        securityIndicators,
+        inode: sock.inode,
+      };
+
+      nextTracked.set(connId, {
+        firstSeenMs,
+        newUntilMs,
+        lastSeenMs: nowMs,
+        state: sock.state,
+        pid: sock.pid,
+        instanceKey: procInfo.instanceKey,
+        connection: conn,
+      });
+      return conn;
+    });
+
+    if (this.connectionsInitialized) {
+      for (const [oldKey, oldTracked] of this.trackedConnections.entries()) {
+        if (!nextTracked.has(oldKey)) {
+          const closed: ServerNetworkConnection = {
+            ...oldTracked.connection,
+            status: 'recently_closed',
+            lastSeenMs: nowMs,
+            durationSeconds: Math.floor(Math.max(0, nowMs - oldTracked.firstSeenMs) / 1000),
+          };
+          const procAlive = closed.pid !== null && procMap.has(closed.pid);
+          const procTerminated = closed.pid !== null && !procAlive;
+          const evType = procTerminated
+            ? 'process_terminated'
+            : closed.protocol.startsWith('UDP')
+            ? 'udp_endpoint_disappeared'
+            : 'connection_closed';
+
+          if (!closed.isListening && !closed.isLoopback && !isWildcardRemote(closed.remoteAddress)) {
+            this.knownRemotes.add(closed.remoteAddress);
+          }
+
+          this.connEventSeq += 1;
+          newEvents.push({
+            id: `ce-${nowMs}-${this.connEventSeq}`,
+            timestampMs: nowMs,
+            eventType: evType,
+            connectionId: closed.id,
+            protocol: closed.protocol,
+            addressFamily: closed.addressFamily,
+            localAddress: closed.localAddress,
+            localPort: closed.localPort,
+            remoteAddress: closed.remoteAddress,
+            remotePort: closed.remotePort,
+            previousState: oldTracked.state,
+            state: procTerminated ? 'TERMINATED' : 'CLOSED',
+            pid: closed.pid,
+            processName: closed.processName,
+            executablePath: closed.executablePath,
+            interfaceName: closed.interfaceName,
+            durationSeconds: closed.durationSeconds,
+          });
+          this.cachedRecentlyClosed.unshift(closed);
+        }
+      }
+    }
+
+    const closedCutoff = nowMs - RECENTLY_CLOSED_TTL_MS;
+    this.cachedRecentlyClosed = this.cachedRecentlyClosed
+      .filter((c) => c.lastSeenMs >= closedCutoff)
+      .slice(0, MAX_RECENTLY_CLOSED);
+
+    this.trackedConnections = nextTracked;
+    this.connectionsInitialized = true;
+
+    if (newEvents.length > 0) {
+      const evCutoff = nowMs - 7 * 24 * 3600_000;
+      this.connectionEvents.push(...newEvents);
+      if (this.connectionEvents.length > MAX_CONNECTION_EVENTS) {
+        this.connectionEvents = this.connectionEvents
+          .filter((e) => e.timestampMs >= evCutoff)
+          .slice(-MAX_CONNECTION_EVENTS);
+      }
+      this.dirty = true;
+    }
+    this.lastConnectionEventsBatch = newEvents;
+
     processes.sort((a, b) => b.activeConnections - a.activeConnections || b.totalSockets - a.totalSockets || a.name.localeCompare(b.name));
-    connections.sort((a, b) => Number(isActiveState(b.state)) - Number(isActiveState(a.state)) || a.processName.localeCompare(b.processName));
+    connections.sort(
+      (a, b) =>
+        Number(isActiveState(b.state)) - Number(isActiveState(a.state)) ||
+        b.createdAtMs - a.createdAtMs ||
+        a.processName.localeCompare(b.processName)
+    );
 
     const capabilities: ServerNetworkCapabilities = {
       level: 'connections_only',
@@ -1475,7 +2086,20 @@ class HostNetworkMonitor {
       unreadableProcessCount: unreadableCount,
     };
 
-    const nowMs = Date.now();
+    this.lastConnectionStatistics = this.computeConnectionStatistics(connections, this.cachedRecentlyClosed, nowMs);
+    this.lastConnectionMonitoringStatus = {
+      active: true,
+      platformMethod: capabilities.platformMethod,
+      perConnectionBytesSupported: false,
+      packetCountsSupported: false,
+      interfaceResolutionSupported: true,
+      isElevated,
+      unreadableProcessCount: unreadableCount,
+      limitationReason: capabilities.limitationReason,
+      osNotes: this.buildConnectionOsNotes(unreadableCount),
+      pollingIntervalMs: 2000,
+    };
+
     this.recordProcessObservations(processes, nowMs);
     for (const proc of processes) {
       this.lastKnownByPid.set(proc.pid, proc);
@@ -1486,6 +2110,266 @@ class HostNetworkMonitor {
     this.cachedAttributionStatus = attributionStatus;
 
     return { connections, processes, capabilities };
+  }
+
+  private buildConnectionOsNotes(unreadableCount: number): string[] {
+    const notes: string[] = [];
+    if (os.platform() === 'linux') {
+      notes.push('Enumerating IPv4/IPv6 TCP and UDP sockets via /proc/net/{tcp,tcp6,udp,udp6} and /proc/<pid>/fd socket inode attribution.');
+      notes.push('Express Web Host mode does not invoke kernel Netlink SOCK_DIAG or Windows TCP EStats, so per-connection byte and packet counters remain N/A.');
+      notes.push('UDP endpoints are stateless datagram sockets (labeled STATELESS or UDP_CONNECTED) and never reported as TCP ESTABLISHED.');
+      try {
+        const ns = fsSync.readlinkSync('/proc/self/ns/net');
+        notes.push(`Network namespace scope: ${ns} (isolated container namespaces are only visible from inside that namespace).`);
+      } catch {
+        // ignore
+      }
+      if (unreadableCount > 0) {
+        notes.push(`${unreadableCount} processes owned by other users denied /proc/<pid>/fd inspection.`);
+      }
+    } else {
+      notes.push(`Enumerating active sockets via ${this.cachedAttributionStatus.platformMethod}. Per-connection traffic counters remain N/A in Web Host mode.`);
+    }
+    notes.push('Connection events and timestamps represent polling-observed snapshots rather than an exhaustive kernel audit log.');
+    return notes;
+  }
+
+  private computeConnectionStatistics(
+    connections: ServerNetworkConnection[],
+    recentlyClosed: ServerNetworkConnection[],
+    nowMs: number
+  ): ServerConnectionStatistics {
+    let tcpTotal = 0;
+    let tcpEstablished = 0;
+    let listeningSockets = 0;
+    let udpEndpoints = 0;
+    let otherProtocols = 0;
+    let ipv4Count = 0;
+    let ipv6Count = 0;
+    let newlyEstablishedCount = 0;
+    let currentActivityCount = 0;
+    const stateDistribution: Record<string, number> = {};
+    const appMap = new Map<string, ServerTopAppConnectionsSummary>();
+    const remoteMap = new Map<string, { addr: string; port: number | null; count: number; apps: Set<string> }>();
+
+    for (const c of connections) {
+      stateDistribution[c.state] = (stateDistribution[c.state] || 0) + 1;
+      if (c.addressFamily === 'IPv6') ipv6Count += 1;
+      else ipv4Count += 1;
+
+      if (c.protocol.startsWith('TCP')) {
+        tcpTotal += 1;
+        if (c.state === 'ESTABLISHED') tcpEstablished += 1;
+        if (c.isListening) listeningSockets += 1;
+        if (isActiveState(c.state)) currentActivityCount += 1;
+      } else if (c.protocol.startsWith('UDP')) {
+        udpEndpoints += 1;
+      } else {
+        otherProtocols += 1;
+      }
+
+      if (c.status === 'new') newlyEstablishedCount += 1;
+
+      const appKey = c.process?.applicationKey || c.processName.toLowerCase();
+      let appEntry = appMap.get(appKey);
+      if (!appEntry) {
+        appEntry = {
+          applicationKey: appKey,
+          name: c.processName,
+          pid: c.pid,
+          executablePath: c.executablePath,
+          activeConnections: 0,
+          totalSockets: 0,
+        };
+        appMap.set(appKey, appEntry);
+      }
+      appEntry.totalSockets += 1;
+      if (isActiveState(c.state)) appEntry.activeConnections += 1;
+
+      if (!c.isListening && !isWildcardRemote(c.remoteAddress)) {
+        const rk = `${c.remoteAddress}:${c.remotePort ?? 0}`;
+        let rem = remoteMap.get(rk);
+        if (!rem) {
+          rem = { addr: c.remoteAddress, port: c.remotePort, count: 0, apps: new Set<string>() };
+          remoteMap.set(rk, rem);
+        }
+        rem.count += 1;
+        rem.apps.add(c.processName);
+      }
+    }
+
+    const appsArr = Array.from(appMap.values()).sort(
+      (a, b) => b.activeConnections - a.activeConnections || b.totalSockets - a.totalSockets
+    );
+    const topRemoteEndpoints: ServerTopRemoteEndpointSummary[] = Array.from(remoteMap.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5)
+      .map((r) => ({
+        remoteAddress: r.addr,
+        remotePort: r.port,
+        connectionsCount: r.count,
+        applications: Array.from(r.apps).sort().slice(0, 4),
+      }));
+
+    const closedCutoff = nowMs - 60_000;
+    const recentlyClosedCount = recentlyClosed.filter((c) => c.lastSeenMs >= closedCutoff).length;
+
+    return {
+      totalConnections: connections.length,
+      tcpTotal,
+      tcpEstablished,
+      listeningSockets,
+      udpEndpoints,
+      otherProtocols,
+      ipv4Count,
+      ipv6Count,
+      newlyEstablishedCount,
+      recentlyClosedCount,
+      currentActivityCount,
+      activeApplicationsCount: appsArr.length,
+      topApplication: appsArr[0] || null,
+      topRemoteEndpoints,
+      stateDistribution,
+      timestamp: nowMs,
+    };
+  }
+
+  public async getConnectionsStreamPayload(): Promise<ServerConnectionsStreamPayload> {
+    await this.collectSocketsAndProcesses();
+    return {
+      connections: this.cachedConnections,
+      recentlyClosed: this.cachedRecentlyClosed,
+      statistics: this.lastConnectionStatistics,
+      monitoringStatus: this.lastConnectionMonitoringStatus,
+      newEvents: this.lastConnectionEventsBatch,
+      timestamp: Date.now(),
+    };
+  }
+
+  public async getListeningSockets(): Promise<ServerNetworkConnection[]> {
+    await this.collectSocketsAndProcesses();
+    return this.cachedConnections.filter((c) => c.isListening);
+  }
+
+  public async getConnectionStatistics(): Promise<ServerConnectionStatistics> {
+    if (this.cachedConnections.length === 0) {
+      await this.collectSocketsAndProcesses();
+    }
+    return this.lastConnectionStatistics;
+  }
+
+  public async getConnectionMonitoringStatus(): Promise<ServerConnectionMonitoringStatus> {
+    if (this.cachedConnections.length === 0) {
+      await this.collectSocketsAndProcesses();
+    }
+    return this.lastConnectionMonitoringStatus;
+  }
+
+  public getConnectionHistory(params: {
+    period?: string;
+    protocol?: string;
+    eventType?: string;
+    application?: string;
+    remoteIp?: string;
+    port?: number;
+  }): ServerConnectionHistoryResponse {
+    const period = params.period || '5m';
+    const nowMs = Date.now();
+    const ranges: Record<string, number> = {
+      '5m': 5 * 60_000,
+      '30m': 30 * 60_000,
+      '1h': 3600_000,
+      '24h': 24 * 3600_000,
+      '7d': 7 * 24 * 3600_000,
+    };
+    const cutoff = nowMs - (ranges[period] || 5 * 60_000);
+    const protoQ = params.protocol && params.protocol.toUpperCase() !== 'ALL' ? params.protocol.toUpperCase() : null;
+    const evQ = params.eventType && params.eventType.toLowerCase() !== 'all' ? params.eventType.toLowerCase() : null;
+    const appQ = params.application?.trim().toLowerCase() || null;
+    const ipQ = params.remoteIp?.trim().toLowerCase() || null;
+    const portQ = params.port && Number.isInteger(params.port) && params.port > 0 ? params.port : null;
+
+    const filtered = [...this.connectionEvents]
+      .reverse()
+      .filter((ev) => ev.timestampMs >= cutoff)
+      .filter((ev) => !protoQ || ev.protocol.toUpperCase().startsWith(protoQ))
+      .filter((ev) => !evQ || ev.eventType.toLowerCase() === evQ)
+      .filter(
+        (ev) =>
+          !appQ ||
+          ev.processName.toLowerCase().includes(appQ) ||
+          (ev.executablePath || '').toLowerCase().includes(appQ) ||
+          (ev.pid !== null && String(ev.pid) === appQ)
+      )
+      .filter((ev) => !ipQ || ev.remoteAddress.toLowerCase().includes(ipQ))
+      .filter((ev) => portQ === null || ev.localPort === portQ || ev.remotePort === portQ);
+
+    return {
+      period,
+      totalEvents: filtered.length,
+      events: filtered.slice(0, 500),
+      historyDisclaimer:
+        'Events reflect differential transitions observed between polling snapshots (up to 2,500 retained entries across 7 days) and do not constitute a complete kernel socket audit.',
+    };
+  }
+
+  public async getConnectionDetails(connectionId: string): Promise<ServerConnectionDetails | null> {
+    if (this.cachedConnections.length === 0 && this.cachedRecentlyClosed.length === 0) {
+      await this.collectSocketsAndProcesses();
+    }
+    const conn =
+      this.cachedConnections.find((c) => c.id === connectionId) ||
+      this.cachedRecentlyClosed.find((c) => c.id === connectionId);
+    if (!conn) return null;
+
+    const processInfo: ServerConnectionProcess = conn.process || {
+      pid: conn.pid,
+      ppid: null,
+      name: conn.processName,
+      executablePath: conn.executablePath,
+      user: null,
+      startTimeSecs: null,
+      startTimeLabel: null,
+      uptimeSeconds: null,
+      iconDataUrl: conn.iconDataUrl,
+      applicationKey: conn.processName.toLowerCase(),
+      instanceKey: `${conn.pid ?? 0}:0`,
+    };
+
+    const relatedEvents = [...this.connectionEvents]
+      .reverse()
+      .filter(
+        (ev) =>
+          ev.connectionId === conn.id ||
+          (ev.pid === conn.pid && ev.localPort === conn.localPort && ev.remoteAddress === conn.remoteAddress)
+      )
+      .slice(0, 25);
+
+    const trafficSupported = conn.rxBytesTotal !== null || conn.txBytesTotal !== null;
+    const trafficLimitationNote = trafficSupported
+      ? 'Byte counters reflect genuine kernel TCP socket accounting; packet counts remain N/A without kernel packet capture.'
+      : conn.protocol.startsWith('UDP')
+      ? 'UDP endpoints are stateless datagram sockets; OS socket tables do not provide per-socket byte or packet counters.'
+      : 'Per-connection byte and packet counters are unavailable in Express Web Host mode or this OS socket state; SysMon Pro never fabricates or estimates socket bytes from process or interface totals.';
+
+    return {
+      connection: conn,
+      localEndpoint: {
+        address: conn.localAddress,
+        port: conn.localPort,
+        addressFamily: conn.addressFamily,
+      },
+      remoteEndpoint: {
+        address: conn.remoteAddress,
+        port: conn.remotePort,
+        addressFamily: conn.addressFamily,
+      },
+      process: processInfo,
+      trafficSupported,
+      trafficLimitationNote,
+      relatedEvents,
+      securityIndicators: conn.securityIndicators || [],
+    };
   }
 
   private recordProcessObservations(processes: ServerProcessNetworkUsage[], tsMs: number) {
