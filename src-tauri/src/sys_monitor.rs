@@ -10,6 +10,13 @@ use crate::network::models::{
     NetworkStatistics, NetworkTrafficOverview, ProcessNetworkDetails, ProcessNetworkHistory,
     ProcessNetworkStreamPayload, ProcessNetworkUsage,
 };
+use crate::network::packet_monitor::filters::BpfValidationResult;
+use crate::network::packet_monitor::models::{
+    PacketCaptureConfig, PacketCaptureInterface, PacketCapturePermissions, PacketCaptureStatus,
+    PacketDetails, PacketExportProgress, PacketExportResult, PacketFilter, PacketMetadata,
+    PacketStatistics, PacketStreamBatch,
+};
+use crate::network::packet_monitor::PacketCaptureManager;
 use crate::network::{AdvancedNetworkMonitor, NetworkMonitor, NetworkStreamPayload};
 use crate::platform::{build_system_info, collect_static_platform_info, PlatformStaticInfo};
 use crate::processes::ProcessMonitor;
@@ -29,6 +36,7 @@ pub struct MonitorEngine {
     disk_monitor: Mutex<DiskMonitor>,
     network_monitor: Mutex<NetworkMonitor>,
     advanced_network: Mutex<AdvancedNetworkMonitor>,
+    packet_capture: Mutex<PacketCaptureManager>,
     process_monitor: Mutex<ProcessMonitor>,
     static_platform: PlatformStaticInfo,
     boot_time_secs: u64,
@@ -58,6 +66,7 @@ impl MonitorEngine {
             disk_monitor: Mutex::new(DiskMonitor::new()),
             network_monitor: Mutex::new(NetworkMonitor::new()),
             advanced_network: Mutex::new(AdvancedNetworkMonitor::new()),
+            packet_capture: Mutex::new(PacketCaptureManager::new()),
             process_monitor: Mutex::new(ProcessMonitor::new()),
             static_platform,
             boot_time_secs,
@@ -426,6 +435,108 @@ impl MonitorEngine {
     pub fn flush_network_history(&self) {
         let mut adv = self.advanced_network.lock().unwrap();
         adv.flush_history();
+    }
+
+    pub fn get_packet_capture_interfaces(&self) -> Vec<PacketCaptureInterface> {
+        let ifaces = self.get_network_interfaces();
+        let pm = self.packet_capture.lock().unwrap();
+        pm.list_interfaces(&ifaces)
+    }
+
+    pub fn get_packet_capture_permissions(&self) -> PacketCapturePermissions {
+        let mut pm = self.packet_capture.lock().unwrap();
+        pm.get_permissions()
+    }
+
+    pub fn get_packet_capture_status(&self) -> PacketCaptureStatus {
+        let mut pm = self.packet_capture.lock().unwrap();
+        let _ = pm.drain_events();
+        pm.get_status()
+    }
+
+    pub fn start_packet_capture(
+        &self,
+        config: PacketCaptureConfig,
+    ) -> Result<PacketCaptureStatus, String> {
+        let ifaces = self.get_network_interfaces();
+        let mut pm = self.packet_capture.lock().unwrap();
+        pm.start_capture(config, &ifaces)
+    }
+
+    pub fn stop_packet_capture(&self) -> PacketCaptureStatus {
+        let mut pm = self.packet_capture.lock().unwrap();
+        pm.stop_capture()
+    }
+
+    pub fn pause_packet_display(&self) -> PacketCaptureStatus {
+        let mut pm = self.packet_capture.lock().unwrap();
+        pm.pause_display()
+    }
+
+    pub fn resume_packet_display(&self) -> PacketCaptureStatus {
+        let mut pm = self.packet_capture.lock().unwrap();
+        pm.resume_display()
+    }
+
+    pub fn clear_packet_capture(&self) -> PacketCaptureStatus {
+        let mut pm = self.packet_capture.lock().unwrap();
+        pm.clear_capture()
+    }
+
+    pub fn get_captured_packets(&self, limit: Option<usize>) -> Vec<PacketMetadata> {
+        let mut pm = self.packet_capture.lock().unwrap();
+        let _ = pm.drain_events();
+        pm.get_filtered_packets(limit)
+    }
+
+    pub fn get_packet_details(&self, packet_id: u64) -> Option<PacketDetails> {
+        let pm = self.packet_capture.lock().unwrap();
+        pm.get_packet_details(packet_id)
+    }
+
+    pub fn apply_packet_display_filter(&self, filter: PacketFilter) -> Vec<PacketMetadata> {
+        let mut pm = self.packet_capture.lock().unwrap();
+        let _ = pm.drain_events();
+        pm.apply_display_filter(filter)
+    }
+
+    pub fn apply_packet_capture_filter(&self, filter_expr: String) -> BpfValidationResult {
+        let mut pm = self.packet_capture.lock().unwrap();
+        pm.apply_capture_filter(filter_expr)
+    }
+
+    pub fn get_packet_statistics(&self, range_secs: Option<u64>) -> PacketStatistics {
+        let mut pm = self.packet_capture.lock().unwrap();
+        let _ = pm.drain_events();
+        pm.get_statistics(range_secs)
+    }
+
+    pub fn drain_packet_capture_tick(
+        &self,
+        range_secs: u64,
+    ) -> Option<(Option<PacketStreamBatch>, PacketCaptureStatus, PacketStatistics)> {
+        let mut pm = self.packet_capture.lock().unwrap();
+        let was_active = pm.get_status().capturing;
+        let batch = pm.drain_events();
+        let status = pm.get_status();
+        if !was_active && !status.capturing && batch.is_none() {
+            return None;
+        }
+        let stats = pm.get_statistics(Some(range_secs));
+        Some((batch, status, stats))
+    }
+
+    pub fn export_packet_capture<F>(
+        &self,
+        format: &str,
+        file_path: &str,
+        on_progress: F,
+    ) -> Result<PacketExportResult, String>
+    where
+        F: FnMut(PacketExportProgress),
+    {
+        let pm = self.packet_capture.lock().unwrap();
+        pm.export_capture(format, file_path, on_progress)
     }
 
     pub fn evaluate_gaming(

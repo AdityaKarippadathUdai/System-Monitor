@@ -7,9 +7,11 @@ import { execFile } from 'child_process';
 import si from 'systeminformation';
 import { createServer as createViteServer } from 'vite';
 import { hostNetworkMonitor } from './server-network';
+import { HostPacketMonitor } from './server-packet';
 
 const app = express();
 const PORT = 3000;
+const hostPacketMonitor = new HostPacketMonitor();
 
 app.use(express.json());
 
@@ -857,6 +859,128 @@ app.get('/api/network/history', (req, res) => {
   res.json(hostNetworkMonitor.getHistory(period, iface));
 });
 
+// Phase 4: Live Packet Monitor API endpoints (static paths MUST precede /:id)
+app.get('/api/network/packets/interfaces', async (_req, res) => {
+  try {
+    const data = await hostNetworkMonitor.collectInterfaces();
+    res.json(hostPacketMonitor.listInterfaces(data.interfaces));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to list packet capture interfaces' });
+  }
+});
+
+app.get('/api/network/packets/permissions', (_req, res) => {
+  res.json(hostPacketMonitor.getPermissions());
+});
+
+app.get('/api/network/packets/status', (_req, res) => {
+  res.json(hostPacketMonitor.getStatus());
+});
+
+app.post('/api/network/packets/start', async (req, res) => {
+  try {
+    const data = await hostNetworkMonitor.collectInterfaces();
+    const result = hostPacketMonitor.startCapture(req.body || {}, data.interfaces);
+    if ('error' in result) {
+      return res.status(400).json({ error: result.error, status: hostPacketMonitor.getStatus() });
+    }
+    return res.json(result.status);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to start packet capture' });
+  }
+});
+
+app.post('/api/network/packets/stop', (_req, res) => {
+  res.json(hostPacketMonitor.stopCapture());
+});
+
+app.post('/api/network/packets/pause', (_req, res) => {
+  res.json(hostPacketMonitor.pauseDisplay());
+});
+
+app.post('/api/network/packets/resume', (_req, res) => {
+  res.json(hostPacketMonitor.resumeDisplay());
+});
+
+app.post('/api/network/packets/clear', (_req, res) => {
+  res.json(hostPacketMonitor.clearCapture());
+});
+
+app.get('/api/network/packets/statistics', (req, res) => {
+  const range = Number(req.query.range || 60);
+  res.json(hostPacketMonitor.getStatistics(Number.isFinite(range) ? range : 60));
+});
+
+app.post('/api/network/packets/filter/display', (req, res) => {
+  res.json(hostPacketMonitor.applyDisplayFilter(req.body || {}));
+});
+
+app.post('/api/network/packets/filter/capture', (req, res) => {
+  const expr = String(req.body?.filterExpr || '');
+  res.json(hostPacketMonitor.applyCaptureFilter(expr));
+});
+
+app.get('/api/network/packets/export', (req, res) => {
+  const format = String(req.query.format || 'pcap').toLowerCase() === 'pcapng' ? 'pcapng' : 'pcap';
+  const exported = hostPacketMonitor.exportBuffer(format);
+  if (!exported) {
+    return res.status(400).json({ error: 'No captured packets are available to export.' });
+  }
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  res.setHeader('Content-Type', exported.mime);
+  res.setHeader('Content-Disposition', `attachment; filename="sysmon-capture-${timestamp}.${format}"`);
+  res.setHeader('X-Export-Count', String(exported.count));
+  res.send(exported.buffer);
+});
+
+app.post('/api/network/packets/export', (req, res) => {
+  const format = String(req.body?.format || 'pcap').toLowerCase() === 'pcapng' ? 'pcapng' : 'pcap';
+  const rawPath = String(req.body?.filePath || '').trim();
+  if (!rawPath) {
+    return res.status(400).json({ error: 'Export filePath is required.' });
+  }
+  if (rawPath.includes('\0') || rawPath.split(/[\\/]/).includes('..')) {
+    return res.status(400).json({ error: 'Export path must not contain null bytes or parent traversal (..).' });
+  }
+  const exported = hostPacketMonitor.exportBuffer(format);
+  if (!exported) {
+    return res.status(400).json({ error: 'No captured packets are available to export.' });
+  }
+  try {
+    const resolved = path.resolve(rawPath);
+    const parent = path.dirname(resolved);
+    fs.mkdirSync(parent, { recursive: true });
+    fs.writeFileSync(resolved, exported.buffer);
+    res.json({
+      success: true,
+      format,
+      filePath: resolved,
+      exportedPackets: exported.count,
+      fileSizeBytes: exported.buffer.length,
+      message: `Exported ${exported.count} packet(s) to ${resolved}`,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to write capture export file.' });
+  }
+});
+
+app.get('/api/network/packets', (req, res) => {
+  const limit = req.query.limit ? Number(req.query.limit) : undefined;
+  res.json(hostPacketMonitor.getPackets(limit && Number.isFinite(limit) ? limit : undefined));
+});
+
+app.get('/api/network/packets/:id', (req, res) => {
+  const packetId = Number(req.params.id);
+  if (!Number.isInteger(packetId) || packetId <= 0) {
+    return res.status(400).json({ error: 'Invalid packet ID' });
+  }
+  const details = hostPacketMonitor.getPacketDetails(packetId);
+  if (!details) {
+    return res.status(404).json({ error: `Packet #${packetId} not found or evicted` });
+  }
+  res.json(details);
+});
+
 // Desktop Experience Host API endpoints (Web / Preview mode)
 const DESKTOP_CONFIG_FILE = path.join(os.tmpdir(), 'sysmon-pro-desktop-config.json');
 
@@ -1199,5 +1323,19 @@ async function startServer() {
     console.log(`SysMon full-stack server running on http://0.0.0.0:${PORT}`);
   });
 }
+
+const shutdownPacketCapture = () => {
+  hostPacketMonitor.stopCapture();
+};
+
+process.on('exit', shutdownPacketCapture);
+process.on('SIGINT', () => {
+  shutdownPacketCapture();
+  process.exit(0);
+});
+process.on('SIGTERM', () => {
+  shutdownPacketCapture();
+  process.exit(0);
+});
 
 startServer();

@@ -31,6 +31,18 @@ import {
   NetworkAttributionStatus,
   NetworkStreamPayload,
   NetworkTimePeriod,
+  PacketCaptureConfig,
+  PacketCaptureInterface,
+  PacketCapturePermissions,
+  PacketCaptureStatus,
+  PacketDetails,
+  PacketExportProgress,
+  PacketExportResult,
+  PacketFilter,
+  PacketMetadata,
+  PacketStatistics,
+  PacketStreamBatch,
+  BpfValidationResult,
   SystemInfo,
   SystemOverview,
   PingResult,
@@ -117,6 +129,30 @@ export interface ISystemMonitorService {
   getListeningSockets(): Promise<NetworkConnection[]>;
   getConnectionStatistics(): Promise<ConnectionStatistics>;
   getConnectionMonitoringStatus(): Promise<ConnectionMonitoringStatus>;
+
+  // Phase 4 Live Packet Monitor APIs
+  subscribeToPacketStream(handler: (batch: PacketStreamBatch) => void): Promise<UnlistenFn>;
+  subscribeToPacketCaptureStatus(handler: (status: PacketCaptureStatus) => void): Promise<UnlistenFn>;
+  subscribeToPacketStatisticsStream(handler: (stats: PacketStatistics) => void): Promise<UnlistenFn>;
+  subscribeToPacketCaptureError(handler: (error: string) => void): Promise<UnlistenFn>;
+  subscribeToPacketExportProgress(handler: (progress: PacketExportProgress) => void): Promise<UnlistenFn>;
+  getPacketCaptureInterfaces(): Promise<PacketCaptureInterface[]>;
+  getPacketCapturePermissions(): Promise<PacketCapturePermissions>;
+  getPacketCaptureStatus(): Promise<PacketCaptureStatus>;
+  startPacketCapture(config: PacketCaptureConfig): Promise<PacketCaptureStatus>;
+  stopPacketCapture(): Promise<PacketCaptureStatus>;
+  pausePacketDisplay(): Promise<PacketCaptureStatus>;
+  resumePacketDisplay(): Promise<PacketCaptureStatus>;
+  clearPacketCapture(): Promise<PacketCaptureStatus>;
+  getCapturedPackets(limit?: number): Promise<PacketMetadata[]>;
+  getPacketDetails(packetId: number): Promise<PacketDetails | null>;
+  applyPacketDisplayFilter(filter: PacketFilter): Promise<PacketMetadata[]>;
+  applyPacketCaptureFilter(filterExpr: string): Promise<BpfValidationResult>;
+  getPacketStatistics(rangeSecs?: number): Promise<PacketStatistics>;
+  exportPacketCapture(
+    format: 'pcap' | 'pcapng',
+    filePath?: string
+  ): Promise<PacketExportResult>;
 }
 
 class RealSystemMonitorService implements ISystemMonitorService {
@@ -532,6 +568,280 @@ class RealSystemMonitorService implements ISystemMonitorService {
     const res = await fetch('/api/network/connections/status');
     if (!res.ok) throw new Error(`Failed to fetch connection monitoring status: ${res.statusText}`);
     return await res.json();
+  }
+
+  async subscribeToPacketStream(handler: (batch: PacketStreamBatch) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<PacketStreamBatch>('packet_stream', handler);
+  }
+
+  async subscribeToPacketCaptureStatus(
+    handler: (status: PacketCaptureStatus) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<PacketCaptureStatus>('packet_capture_status', handler);
+  }
+
+  async subscribeToPacketStatisticsStream(
+    handler: (stats: PacketStatistics) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<PacketStatistics>('packet_statistics_stream', handler);
+  }
+
+  async subscribeToPacketCaptureError(handler: (error: string) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<string>('packet_capture_error', handler);
+  }
+
+  async subscribeToPacketExportProgress(
+    handler: (progress: PacketExportProgress) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<PacketExportProgress>('packet_export_progress', handler);
+  }
+
+  async getPacketCaptureInterfaces(): Promise<PacketCaptureInterface[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketCaptureInterface[]>('get_packet_capture_interfaces');
+    }
+    const res = await fetch('/api/network/packets/interfaces');
+    if (!res.ok) throw new Error(`Failed to list packet capture interfaces: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getPacketCapturePermissions(): Promise<PacketCapturePermissions> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketCapturePermissions>('get_packet_capture_permissions');
+    }
+    const res = await fetch('/api/network/packets/permissions');
+    if (!res.ok) throw new Error(`Failed to check packet capture permissions: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getPacketCaptureStatus(): Promise<PacketCaptureStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketCaptureStatus>('get_packet_capture_status');
+    }
+    const res = await fetch('/api/network/packets/status');
+    if (!res.ok) throw new Error(`Failed to fetch packet capture status: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async startPacketCapture(config: PacketCaptureConfig): Promise<PacketCaptureStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketCaptureStatus>('start_packet_capture', { config });
+    }
+    const res = await fetch('/api/network/packets/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data?.error || `Failed to start packet capture: ${res.statusText}`);
+    }
+    return data;
+  }
+
+  async stopPacketCapture(): Promise<PacketCaptureStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketCaptureStatus>('stop_packet_capture');
+    }
+    const res = await fetch('/api/network/packets/stop', { method: 'POST' });
+    if (!res.ok) throw new Error(`Failed to stop packet capture: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async pausePacketDisplay(): Promise<PacketCaptureStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketCaptureStatus>('pause_packet_display');
+    }
+    const res = await fetch('/api/network/packets/pause', { method: 'POST' });
+    if (!res.ok) throw new Error(`Failed to pause packet display: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async resumePacketDisplay(): Promise<PacketCaptureStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketCaptureStatus>('resume_packet_display');
+    }
+    const res = await fetch('/api/network/packets/resume', { method: 'POST' });
+    if (!res.ok) throw new Error(`Failed to resume packet display: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async clearPacketCapture(): Promise<PacketCaptureStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketCaptureStatus>('clear_packet_capture');
+    }
+    const res = await fetch('/api/network/packets/clear', { method: 'POST' });
+    if (!res.ok) throw new Error(`Failed to clear packet capture: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getCapturedPackets(limit?: number): Promise<PacketMetadata[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketMetadata[]>('get_captured_packets', {
+        limit: limit ?? null,
+      });
+    }
+    const qs = limit != null ? `?limit=${encodeURIComponent(String(limit))}` : '';
+    const res = await fetch(`/api/network/packets${qs}`);
+    if (!res.ok) throw new Error(`Failed to fetch captured packets: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getPacketDetails(packetId: number): Promise<PacketDetails | null> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketDetails | null>('get_packet_details', {
+        packetId,
+      });
+    }
+    const res = await fetch(`/api/network/packets/${encodeURIComponent(String(packetId))}`);
+    if (!res.ok) return null;
+    return await res.json();
+  }
+
+  async applyPacketDisplayFilter(filter: PacketFilter): Promise<PacketMetadata[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketMetadata[]>('apply_packet_display_filter', {
+        filter,
+      });
+    }
+    const res = await fetch('/api/network/packets/filter/display', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(filter),
+    });
+    if (!res.ok) throw new Error(`Failed to apply packet display filter: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async applyPacketCaptureFilter(filterExpr: string): Promise<BpfValidationResult> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<BpfValidationResult>('apply_packet_capture_filter', {
+        filterExpr,
+      });
+    }
+    const res = await fetch('/api/network/packets/filter/capture', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filterExpr }),
+    });
+    if (!res.ok) throw new Error(`Failed to validate packet capture filter: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getPacketStatistics(rangeSecs?: number): Promise<PacketStatistics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketStatistics>('get_packet_statistics', {
+        rangeSecs: rangeSecs ?? null,
+      });
+    }
+    const qs = rangeSecs != null ? `?range=${encodeURIComponent(String(rangeSecs))}` : '';
+    const res = await fetch(`/api/network/packets/statistics${qs}`);
+    if (!res.ok) throw new Error(`Failed to fetch packet statistics: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async exportPacketCapture(
+    format: 'pcap' | 'pcapng',
+    filePath?: string
+  ): Promise<PacketExportResult> {
+    const cleanName =
+      (filePath && filePath.trim()) ||
+      `sysmon-capture-${new Date().toISOString().replace(/[:.]/g, '-')}.${format}`;
+
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketExportResult>('export_packet_capture', {
+        format,
+        filePath: cleanName,
+      });
+    }
+
+    // If user specified an explicit filesystem directory path in Web host mode, write directly via POST
+    if (filePath && (filePath.includes('/') || filePath.includes('\\'))) {
+      const res = await fetch('/api/network/packets/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format, filePath: cleanName }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || `Failed to export ${format.toUpperCase()} capture`);
+      }
+      return data;
+    }
+
+    // Standard browser save flow via native file save picker or download anchor
+    const res = await fetch(`/api/network/packets/export?format=${encodeURIComponent(format)}`);
+    if (!res.ok) {
+      let msg = res.statusText;
+      try {
+        const j = await res.json();
+        if (j?.error) msg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg || 'Failed to export capture');
+    }
+
+    const exportedCount = Number(res.headers.get('X-Export-Count') || '0');
+    const blob = await res.blob();
+    const suggestedName = cleanName.endsWith(`.${format}`) ? cleanName : `${cleanName}.${format}`;
+
+    const winAny = window as unknown as {
+      showSaveFilePicker?: (opts: unknown) => Promise<{
+        createWritable: () => Promise<{
+          write: (data: Blob) => Promise<void>;
+          close: () => Promise<void>;
+        }>;
+      }>;
+    };
+
+    if (typeof winAny.showSaveFilePicker === 'function') {
+      try {
+        const handle = await winAny.showSaveFilePicker({
+          suggestedName,
+          types: [
+            {
+              description: format === 'pcapng' ? 'PCAPNG Capture File' : 'PCAP Capture File',
+              accept: { 'application/vnd.tcpdump.pcap': [`.${format}`] },
+            },
+          ],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        return {
+          success: true,
+          format,
+          filePath: suggestedName,
+          exportedPackets: exportedCount,
+          fileSizeBytes: blob.size,
+          message: `Saved ${exportedCount} packet(s) (${blob.size} bytes) as ${suggestedName}`,
+        };
+      } catch (err: any) {
+        if (err?.name === 'AbortError') {
+          throw new Error('Export cancelled by user.');
+        }
+        // Fallback to browser download if showSaveFilePicker is blocked inside iframe
+      }
+    }
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = suggestedName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    return {
+      success: true,
+      format,
+      filePath: suggestedName,
+      exportedPackets: exportedCount,
+      fileSizeBytes: blob.size,
+      message: `Downloaded ${exportedCount} packet(s) (${blob.size} bytes) as ${suggestedName}`,
+    };
   }
 
   async pingTarget(target: string, port?: number): Promise<PingResult> {

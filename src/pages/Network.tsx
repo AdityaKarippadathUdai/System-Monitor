@@ -11,10 +11,12 @@ import {
   LayoutGrid,
   Layers,
   Cable,
+  Radio,
 } from 'lucide-react';
 import { useNetworkStore } from '../stores/network-store';
 import { useApplicationNetworkStore } from '../stores/application-network-store';
 import { useConnectionStore } from '../stores/connection-store';
+import { usePacketStore } from '../stores/packet-store';
 import { systemMonitorService } from '../services/systemMonitor';
 import { NetworkOverviewCards } from '../components/network/NetworkOverviewCards';
 import { NetworkTrafficChart } from '../components/network/NetworkTrafficChart';
@@ -27,6 +29,7 @@ import { NetworkHistoryAnalytics } from '../components/network/NetworkHistoryAna
 import { ApplicationNetworkMonitor } from '../components/network/applications/ApplicationNetworkMonitor';
 import { ApplicationDetails } from '../components/network/applications/ApplicationDetails';
 import { NetworkConnections } from '../components/network/connections/NetworkConnections';
+import { PacketMonitorPage } from '../components/network/packets/PacketMonitorPage';
 
 const INTERVAL_OPTIONS = [
   { label: '500 ms', value: 500 },
@@ -100,6 +103,16 @@ export const NetworkPage: React.FC = () => {
     applyConnectionsStream,
     pushConnectionEvents,
   } = useConnectionStore();
+
+  const {
+    status: packetStatus,
+    applyStreamBatch: applyPacketStreamBatch,
+    applyStatusUpdate: applyPacketStatusUpdate,
+    applyStatisticsUpdate: applyPacketStatisticsUpdate,
+    applyErrorMessage: applyPacketErrorMessage,
+    setExportProgress: setPacketExportProgress,
+    pollExpressTick: pollPacketExpressTick,
+  } = usePacketStore();
 
   useEffect(() => {
     let unlistenNet: (() => void) | null = null;
@@ -197,6 +210,69 @@ export const NetworkPage: React.FC = () => {
     evaluateAlerts,
   ]);
 
+  // Phase 4: Packet Capture event streaming (Tauri) / polling (Express Web preview) while active or viewing Packet Monitor tab
+  useEffect(() => {
+    const isCapturing = Boolean(packetStatus?.capturing);
+    if (activeTab !== 'packets' && !isCapturing) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenStream: (() => void) | null = null;
+    let unlistenStatus: (() => void) | null = null;
+    let unlistenStats: (() => void) | null = null;
+    let unlistenErr: (() => void) | null = null;
+    let unlistenExport: (() => void) | null = null;
+    let packetPollTimer: number | null = null;
+
+    const attach = async () => {
+      if (systemMonitorService.isTauriAvailable()) {
+        unlistenStream = await systemMonitorService.subscribeToPacketStream((batch) => {
+          if (!cancelled) applyPacketStreamBatch(batch);
+        });
+        unlistenStatus = await systemMonitorService.subscribeToPacketCaptureStatus((st) => {
+          if (!cancelled) applyPacketStatusUpdate(st);
+        });
+        unlistenStats = await systemMonitorService.subscribeToPacketStatisticsStream((stats) => {
+          if (!cancelled) applyPacketStatisticsUpdate(stats);
+        });
+        unlistenErr = await systemMonitorService.subscribeToPacketCaptureError((msg) => {
+          if (!cancelled) applyPacketErrorMessage(msg);
+        });
+        unlistenExport = await systemMonitorService.subscribeToPacketExportProgress((prog) => {
+          if (!cancelled) setPacketExportProgress(prog);
+        });
+      } else {
+        packetPollTimer = window.setInterval(() => {
+          if (!cancelled && (usePacketStore.getState().status?.capturing || activeTab === 'packets')) {
+            void pollPacketExpressTick();
+          }
+        }, isCapturing ? 500 : 2000);
+      }
+    };
+
+    void attach();
+
+    return () => {
+      cancelled = true;
+      if (unlistenStream) unlistenStream();
+      if (unlistenStatus) unlistenStatus();
+      if (unlistenStats) unlistenStats();
+      if (unlistenErr) unlistenErr();
+      if (unlistenExport) unlistenExport();
+      if (packetPollTimer !== null) window.clearInterval(packetPollTimer);
+    };
+  }, [
+    activeTab,
+    packetStatus?.capturing,
+    applyPacketStreamBatch,
+    applyPacketStatusUpdate,
+    applyPacketStatisticsUpdate,
+    applyPacketErrorMessage,
+    setPacketExportProgress,
+    pollPacketExpressTick,
+  ]);
+
   const lastUpdatedText = lastUpdated
     ? new Date(lastUpdated).toLocaleTimeString([], {
         hour12: false,
@@ -287,6 +363,28 @@ export const NetworkPage: React.FC = () => {
               <span>
                 Connections
                 {inspectedConnections.length > 0 ? ` (${inspectedConnections.length})` : ''}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('packets');
+                if (selectedPid !== null) void selectApplication(null);
+                if (inspectedInterfaceName !== null) void inspectInterface(null);
+                if (selectedConnectionId !== null) void selectConnection(null);
+              }}
+              className={`px-2.5 py-1 text-[11px] font-mono-num rounded inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeTab === 'packets'
+                  ? 'bg-[#162230] text-cyan-300 font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Radio className="w-3 h-3" />
+              <span>
+                Packet Monitor
+                {packetStatus && packetStatus.retainedPackets > 0
+                  ? ` (${packetStatus.retainedPackets})`
+                  : ''}
               </span>
             </button>
           </div>
@@ -460,6 +558,9 @@ export const NetworkPage: React.FC = () => {
             void selectApplication(pid);
           }}
         />
+      ) : activeTab === 'packets' ? (
+        /* Phase 4: Dedicated Live Packet Monitor Tab */
+        <PacketMonitorPage />
       ) : (
         overview && (
           <>

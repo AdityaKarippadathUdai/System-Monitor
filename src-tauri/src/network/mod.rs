@@ -5,6 +5,7 @@ pub mod history;
 pub mod icons;
 pub mod interfaces;
 pub mod models;
+pub mod packet_monitor;
 pub mod processes;
 pub mod statistics;
 pub mod traffic;

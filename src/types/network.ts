@@ -53,6 +53,37 @@ export type {
   ConnectionHistoryFilterState,
 } from './connection';
 
+export type {
+  PacketProtocol,
+  PacketDirection,
+  PacketCaptureState,
+  PacketCaptureConfig,
+  PacketCaptureInterface,
+  PacketCapturePermissions,
+  PacketCaptureError,
+  PacketCaptureStatus,
+  EthernetHeaderInfo,
+  Ipv4HeaderInfo,
+  Ipv6HeaderInfo,
+  ArpHeaderInfo,
+  TcpHeaderInfo,
+  UdpHeaderInfo,
+  IcmpHeaderInfo,
+  ApplicationMetadataInfo,
+  PacketMetadata,
+  PacketByteRange,
+  PacketDetails,
+  PacketFilter,
+  PacketRatePoint,
+  PacketStatistics,
+  PacketStreamBatch,
+  PacketExportProgress,
+  PacketExportResult,
+  BpfValidationResult,
+  PacketSortField,
+  PacketTimeRange,
+} from './packet';
+
 export type NetworkInterfaceType = 'wifi' | 'ethernet' | 'vpn' | 'virtual' | 'loopback';
 
 export interface NetworkInterface {

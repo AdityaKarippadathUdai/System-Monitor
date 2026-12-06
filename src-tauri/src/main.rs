@@ -29,6 +29,11 @@ use network::models::{
     NetworkHistoryResponse, NetworkInterfaceDetails, NetworkStatistics, NetworkTrafficOverview,
     ProcessNetworkDetails, ProcessNetworkHistory, ProcessNetworkUsage,
 };
+use network::packet_monitor::filters::BpfValidationResult;
+use network::packet_monitor::models::{
+    PacketCaptureConfig, PacketCaptureInterface, PacketCapturePermissions, PacketCaptureStatus,
+    PacketDetails, PacketExportResult, PacketFilter, PacketMetadata, PacketStatistics,
+};
 use shortcuts::GlobalShortcutManager;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -303,6 +308,183 @@ async fn get_network_history(
     tokio::task::spawn_blocking(move || engine.get_network_history(period, interface_name))
         .await
         .map_err(|e| format!("Failed to read network history: {}", e))
+}
+
+#[tauri::command]
+async fn get_packet_capture_interfaces(
+    state: State<'_, AppState>,
+) -> Result<Vec<PacketCaptureInterface>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_packet_capture_interfaces())
+        .await
+        .map_err(|e| format!("Failed to list packet capture interfaces: {}", e))
+}
+
+#[tauri::command]
+async fn get_packet_capture_permissions(
+    state: State<'_, AppState>,
+) -> Result<PacketCapturePermissions, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_packet_capture_permissions())
+        .await
+        .map_err(|e| format!("Failed to inspect packet capture permissions: {}", e))
+}
+
+#[tauri::command]
+async fn get_packet_capture_status(
+    state: State<'_, AppState>,
+) -> Result<PacketCaptureStatus, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_packet_capture_status())
+        .await
+        .map_err(|e| format!("Failed to get packet capture status: {}", e))
+}
+
+#[tauri::command]
+async fn start_packet_capture(
+    config: PacketCaptureConfig,
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PacketCaptureStatus, String> {
+    let engine = state.engine.clone();
+    let res = tokio::task::spawn_blocking(move || engine.start_packet_capture(config))
+        .await
+        .map_err(|e| format!("Failed to start packet capture: {}", e))?;
+    match res {
+        Ok(status) => {
+            let _ = app_handle.emit("packet_capture_status", &status);
+            Ok(status)
+        }
+        Err(err_msg) => {
+            let _ = app_handle.emit("packet_capture_error", &err_msg);
+            Err(err_msg)
+        }
+    }
+}
+
+#[tauri::command]
+async fn stop_packet_capture(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PacketCaptureStatus, String> {
+    let engine = state.engine.clone();
+    let status = tokio::task::spawn_blocking(move || engine.stop_packet_capture())
+        .await
+        .map_err(|e| format!("Failed to stop packet capture: {}", e))?;
+    let _ = app_handle.emit("packet_capture_status", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+async fn pause_packet_display(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PacketCaptureStatus, String> {
+    let engine = state.engine.clone();
+    let status = tokio::task::spawn_blocking(move || engine.pause_packet_display())
+        .await
+        .map_err(|e| format!("Failed to pause packet display: {}", e))?;
+    let _ = app_handle.emit("packet_capture_status", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+async fn resume_packet_display(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PacketCaptureStatus, String> {
+    let engine = state.engine.clone();
+    let status = tokio::task::spawn_blocking(move || engine.resume_packet_display())
+        .await
+        .map_err(|e| format!("Failed to resume packet display: {}", e))?;
+    let _ = app_handle.emit("packet_capture_status", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+async fn clear_packet_capture(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PacketCaptureStatus, String> {
+    let engine = state.engine.clone();
+    let status = tokio::task::spawn_blocking(move || engine.clear_packet_capture())
+        .await
+        .map_err(|e| format!("Failed to clear packet capture: {}", e))?;
+    let _ = app_handle.emit("packet_capture_status", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+async fn get_captured_packets(
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<PacketMetadata>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_captured_packets(limit))
+        .await
+        .map_err(|e| format!("Failed to list captured packets: {}", e))
+}
+
+#[tauri::command]
+async fn get_packet_details(
+    packet_id: u64,
+    state: State<'_, AppState>,
+) -> Result<Option<PacketDetails>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_packet_details(packet_id))
+        .await
+        .map_err(|e| format!("Failed to read packet details: {}", e))
+}
+
+#[tauri::command]
+async fn apply_packet_display_filter(
+    filter: PacketFilter,
+    state: State<'_, AppState>,
+) -> Result<Vec<PacketMetadata>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.apply_packet_display_filter(filter))
+        .await
+        .map_err(|e| format!("Failed to apply packet display filter: {}", e))
+}
+
+#[tauri::command]
+async fn apply_packet_capture_filter(
+    filter_expr: String,
+    state: State<'_, AppState>,
+) -> Result<BpfValidationResult, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.apply_packet_capture_filter(filter_expr))
+        .await
+        .map_err(|e| format!("Failed to validate packet capture filter: {}", e))
+}
+
+#[tauri::command]
+async fn get_packet_statistics(
+    range_secs: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<PacketStatistics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_packet_statistics(range_secs))
+        .await
+        .map_err(|e| format!("Failed to fetch packet statistics: {}", e))
+}
+
+#[tauri::command]
+async fn export_packet_capture(
+    format: String,
+    file_path: String,
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PacketExportResult, String> {
+    let engine = state.engine.clone();
+    let app_clone = app_handle.clone();
+    tokio::task::spawn_blocking(move || {
+        engine.export_packet_capture(&format, &file_path, |progress| {
+            let _ = app_clone.emit("packet_export_progress", &progress);
+        })
+    })
+    .await
+    .map_err(|e| format!("Failed to export capture: {}", e))?
 }
 
 #[tauri::command]
@@ -839,6 +1021,41 @@ fn main() {
                         }
                     }
                 });
+
+                // Dedicated packet monitor stream dispatcher (emits only while a user-initiated capture is running)
+                let pkt_app_handle = app.handle().clone();
+                let pkt_engine = engine.clone();
+                let pkt_shutdown = shutdown.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut stats_tick = 0u64;
+                    while !pkt_shutdown.load(Ordering::Relaxed) {
+                        tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
+                        if pkt_shutdown.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        stats_tick += 1;
+                        let engine_ref = pkt_engine.clone();
+                        if let Ok(Some((batch_opt, status, stats))) =
+                            tokio::task::spawn_blocking(move || {
+                                engine_ref.drain_packet_capture_tick(300)
+                            })
+                            .await
+                        {
+                            if let Some(batch) = batch_opt {
+                                if !batch.packets.is_empty() || batch.dropped_from_ui_stream > 0 {
+                                    let _ = pkt_app_handle.emit("packet_stream", &batch);
+                                }
+                            }
+                            if let Some(ref err) = status.last_error {
+                                let _ = pkt_app_handle.emit("packet_capture_error", err);
+                            }
+                            if stats_tick % 4 == 0 || !status.capturing {
+                                let _ = pkt_app_handle.emit("packet_capture_status", &status);
+                                let _ = pkt_app_handle.emit("packet_statistics_stream", &stats);
+                            }
+                        }
+                    }
+                });
             }
 
             Ok(())
@@ -869,6 +1086,20 @@ fn main() {
             get_network_statistics,
             get_network_interface_details,
             get_network_history,
+            get_packet_capture_interfaces,
+            get_packet_capture_permissions,
+            get_packet_capture_status,
+            start_packet_capture,
+            stop_packet_capture,
+            pause_packet_display,
+            resume_packet_display,
+            clear_packet_capture,
+            get_captured_packets,
+            get_packet_details,
+            apply_packet_display_filter,
+            apply_packet_capture_filter,
+            get_packet_statistics,
+            export_packet_capture,
             ping_target,
             get_desktop_state,
             get_desktop_config,
@@ -904,6 +1135,7 @@ fn main() {
                 state.force_quit.store(true, Ordering::SeqCst);
                 state.shutdown.store(true, Ordering::SeqCst);
                 state.shortcuts.shutdown();
+                let _ = state.engine.stop_packet_capture();
                 state.engine.flush_network_history();
             }
         }
@@ -912,6 +1144,7 @@ fn main() {
                 state.force_quit.store(true, Ordering::SeqCst);
                 state.shutdown.store(true, Ordering::SeqCst);
                 state.shortcuts.shutdown();
+                let _ = state.engine.stop_packet_capture();
                 state.engine.flush_network_history();
                 desktop::windows::close_all_auxiliary_windows(app_handle);
                 state.desktop.tray.shutdown();

@@ -55,10 +55,55 @@ SysMon Pro organizes live system telemetry into eight dedicated views backed by 
 | **Memory** | Physical RAM breakdown (Total, Used, Available, Free, Cached, Buffers), Swap / Windows Page File usage, total Virtual / Commit memory utilization, and hardware DIMM type/speed when exposed by the OS. |
 | **GPU** | Multi-GPU detection prioritizing discrete GPUs (`dGPU`) while keeping integrated graphics (`iGPU`) selectable. Tracks GPU utilization, dedicated VRAM usage/budget, temperature, board power draw vs. power limit, core/memory clocks, fan speed, PCI bus ID / LUID, driver version, and compute API (`CUDA` / `DirectX 12 / DXGI` / `OpenGL / Vulkan`). |
 | **Disk** | Enumerates mounted filesystems/drive letters, flags the OS system partition (`/` on Linux, `SystemDrive` on Windows), classifies SSD/NVMe vs. HDD vs. Removable storage, and tracks live read/write throughput (bytes/sec), IOPS, and Linux NVMe `hwmon` temperatures. |
-| **Network** | Lists physical and virtual interfaces (`wifi`, `ethernet`, `vpn`, `virtual`, `loopback`) with IPv4, IPv6, MAC address, operational link state, cumulative RX/TX bytes, live RX/TX speeds, and an interactive **ICMP + TCP latency ping tool** (`1.1.1.1`, custom hostnames/IPs, configurable fallback port). |
+| **Network** | Unified multi-tab Network Diagnostics center: **Overview** (interfaces, bandwidth charts, ping target monitor), **Applications** (per-process network attribution & alerts), **Connections** (live OS sockets, lifecycle events, listening ports), and **Packet Monitor** (live packet capture, L2–L7 decoding, display vs BPF capture filters, interactive hex viewer, and `.pcap`/`.pcapng` export). |
 | **Settings** | Controls polling intervals (`250ms` Turbo 4 Hz, `500ms`, `1000ms`, `1500ms`, `2000ms`, `5000ms`), chart timeframe (`30s`, `60s`, `120s`), temperature unit (`°C` / `°F`), CPU/GPU temperature badge toggles, compact process table toggle, live IPC latency/throughput diagnostics + 25-sample IPC speed benchmark, static hardware inspection, and **JSON telemetry snapshot export**. |
 
 Additional global controls include **Pause / Resume** telemetry freezing in the header, persistent settings in `localStorage` (`sysmon_settings`), and desktop system tray integration.
+
+---
+
+## Live Packet Monitor (Phase 4)
+
+The **Packet Monitor** tab inside **Network** (`Network -> Packet Monitor`) provides real-time, user-initiated packet capture without synthetic traffic or automatic background sniffing.
+
+### Capture Architecture & Backends
+- **Linux Native (`libpcap` + `AF_PACKET` fallback)**: Loads `libpcap.so` dynamically at runtime when present (supporting full kernel BPF filters, `pcap_stats` drop reporting, and link-layer detection) and falls back cleanly to Linux `AF_PACKET` raw sockets (`SOCK_RAW`) when `libpcap` is not installed. Supports `DLT_EN10MB` (Ethernet + 802.1Q VLAN), `DLT_LINUX_SLL` / `DLT_LINUX_SLL2`, `DLT_NULL` / `DLT_LOOP`, and `DLT_RAW` (`ARPHRD_NONE` virtual/tun links).
+- **Windows Native (`Npcap` / `wpcap.dll`)**: Dynamically loads `%SystemRoot%\System32\Npcap\wpcap.dll` when Npcap is installed and detects Admin-only Npcap restriction policies without forcing UAC prompts.
+- **Privacy & Integrity Policy**:
+  - Capture **never auto-starts** on application launch and **never silently switches** network interfaces if the selected interface is unavailable or down.
+  - **Encrypted TLS traffic is never decrypted** (only record header / ClientHello SNI metadata is shown). HTTP cookies, `Authorization` headers, credentials, and URL query strings are never extracted or displayed.
+  - Confirmed header decodes (`dns_header`, `http_plaintext_header`, `tls_record_header`, `header_parsed`) are distinguished from port-based hints (`portHint`), and unknown OS/backend drop counts are reported explicitly as `N/A` rather than `0`.
+
+### Linux & Windows Capture Permissions Setup
+SysMon Pro never runs `setcap`, `sudo`, or driver installers behind the scenes.
+
+- **Linux (`libpcap` / `AF_PACKET`)**:
+  1. Ensure `libpcap` runtime is installed (`sudo apt install libpcap0.8` on Ubuntu/Debian or `sudo pacman -S libpcap` on Arch) if you need kernel-level BPF capture filtering.
+  2. Grant raw packet capture capabilities to the desktop binary if not running with elevated capabilities:
+     ```bash
+     sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/sysmon-pro
+     ```
+- **Windows 10 / 11 (`Npcap`)**:
+  1. Download and install **Npcap** from `https://npcap.com/` in WinPcap API-compatible mode.
+  2. If **"Restrict Npcap driver's access to Administrators only"** was enabled during Npcap setup, either run SysMon Pro as Administrator or reinstall Npcap with non-admin user access allowed.
+
+### Capture Filter (BPF) vs. Display Filter
+- **Display Filter (UI / Retained Buffer)**: Searches and filters packets already retained in memory (`search`, protocol quick buttons `ALL/TCP/UDP/ICMP/ICMPv6/ARP/DNS/HTTP/HTTPS/OTHER`, direction `Incoming/Outgoing/Unknown`, IPv4/IPv6 family, and source/destination IP & port) without altering what the OS captures. Pausing display freezes UI updates while keeping background capture active.
+- **Capture Filter (BPF)**: Compiled into kernel packet filtering via `libpcap`/`Npcap` before packets reach user space. Supported syntax examples:
+  - `tcp port 443`
+  - `udp port 53`
+  - `host 1.1.1.1`
+  - `icmp or icmp6`
+  - `not port 22`
+  Changing a BPF expression while a capture session is active requires stopping and restarting capture for the new kernel filter to take effect.
+
+### PCAP & PCAPNG Export
+Export retained packets at any time in standard binary **`.pcap`** (classic libpcap `0xA1B2C3D4` format) or **`.pcapng`** (Section Header Block + Interface Description Block with microsecond timestamp resolution + padded Enhanced Packet Blocks) compatible with Wireshark, `tcpdump`, and `tshark`.
+
+### Packet Monitor Troubleshooting
+- **`Permission Required`**: On Linux, inspect `/proc/self/status` `CapEff` or grant `cap_net_raw,cap_net_admin=eip` to the binary. On Windows, verify Npcap is installed and check Npcap's Administrator-only access setting.
+- **`BPF filter requires libpcap`**: Install `libpcap` on Linux (the `AF_PACKET` fallback supports live capture and Display Filters, but kernel BPF compilation requires `libpcap`).
+- **`Promiscuous mode sees host-only packets`**: Switched Ethernet ports and encrypted Wi-Fi links normally filter unicast frames for other hosts even when `PACKET_MR_PROMISC` / Npcap promiscuous mode is enabled.
 
 ---
 
@@ -115,6 +160,8 @@ Registered in `src-tauri/src/main.rs`:
 | `kill_process` | Command | `{ pid: number }` | Runs safety checks and terminates the target PID; returns `KillResult` (`{ success, message }`). |
 | `set_polling_interval` | Command | `{ intervalMs: number }` | Clamps polling interval to `250..=10000` ms and updates the background stream loop. |
 | `ping_target` | Command | `{ target: string, port?: number }` | Validates hostname/IP, runs native OS `ping` (ICMP), and falls back to async `TcpStream::connect` (2000ms timeout) if ICMP is blocked. |
+| `start_packet_capture` / `stop_packet_capture` / `get_packet_capture_*` / `export_packet_capture` | Commands | `PacketCaptureConfig`, `PacketFilter`, `format`, `filePath` | Phase 4 live packet capture lifecycle, display/BPF filtering, statistics, per-packet byte details, and `.pcap`/`.pcapng` binary export. |
+| `packet_stream` / `packet_capture_status` / `packet_statistics_stream` / `packet_capture_error` / `packet_export_progress` | Events | `PacketStreamBatch`, `PacketCaptureStatus`, `PacketStatistics`, `PacketExportProgress` | Real-time batched packet streaming (`250ms`), capture state notifications, throughput metrics, and export progress. |
 
 ### Express HTTP REST Endpoints (Web Mode)
 Served on `http://0.0.0.0:3000` by `server.ts`:
@@ -126,6 +173,7 @@ Served on `http://0.0.0.0:3000` by `server.ts`:
 | `GET /api/system/processes` | — | `ProcessInfo[]` sorted by CPU% then memory |
 | `GET /api/system/network-ping` | `?target=1.1.1.1&port=443` | `PingResult` (`{ target, latencyMs, reachable, method, error, timestamp }`) |
 | `POST /api/system/kill` | `{ "pid": 1234 }` | `{ success: boolean, message: string }` (`400`/`403`/`500` on invalid, protected, or unauthorized PIDs) |
+| `GET/POST /api/network/packets/*` | `start`, `stop`, `pause`, `resume`, `clear`, `interfaces`, `permissions`, `status`, `statistics`, `filter/display`, `filter/capture`, `export`, `:id` | Phase 4 Live Packet Monitor API backed by Linux `AF_PACKET` host worker and `.pcap`/`.pcapng` binary export. |
 
 ### Unified Telemetry Data Contracts
 - **`SystemOverview`** (`src/types/system.ts` ↔ `src-tauri/src/models.rs`):
