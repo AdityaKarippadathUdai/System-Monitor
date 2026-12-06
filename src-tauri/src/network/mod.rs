@@ -9,6 +9,7 @@ pub mod packet_monitor;
 pub mod processes;
 pub mod statistics;
 pub mod traffic;
+pub mod wifi;
 
 use crate::models::{NetworkInterface, NetworkStats, PingResult};
 use attribution::{capabilities::default_unsupported_status, collect_platform_sockets};

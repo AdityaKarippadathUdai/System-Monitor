@@ -55,7 +55,7 @@ SysMon Pro organizes live system telemetry into eight dedicated views backed by 
 | **Memory** | Physical RAM breakdown (Total, Used, Available, Free, Cached, Buffers), Swap / Windows Page File usage, total Virtual / Commit memory utilization, and hardware DIMM type/speed when exposed by the OS. |
 | **GPU** | Multi-GPU detection prioritizing discrete GPUs (`dGPU`) while keeping integrated graphics (`iGPU`) selectable. Tracks GPU utilization, dedicated VRAM usage/budget, temperature, board power draw vs. power limit, core/memory clocks, fan speed, PCI bus ID / LUID, driver version, and compute API (`CUDA` / `DirectX 12 / DXGI` / `OpenGL / Vulkan`). |
 | **Disk** | Enumerates mounted filesystems/drive letters, flags the OS system partition (`/` on Linux, `SystemDrive` on Windows), classifies SSD/NVMe vs. HDD vs. Removable storage, and tracks live read/write throughput (bytes/sec), IOPS, and Linux NVMe `hwmon` temperatures. |
-| **Network** | Unified multi-tab Network Diagnostics center: **Overview** (interfaces, bandwidth charts, ping target monitor), **Applications** (per-process network attribution & alerts), **Connections** (live OS sockets, lifecycle events, listening ports), and **Packet Monitor** (live packet capture, L2–L7 decoding, display vs BPF capture filters, interactive hex viewer, and `.pcap`/`.pcapng` export). |
+| **Network** | Unified multi-tab Network Diagnostics center: **Overview** (interfaces, bandwidth charts, ping target monitor), **Applications** (per-process network attribution & alerts), **Connections** (live OS sockets, lifecycle events, listening ports), **Packet Monitor** (live packet capture, L2–L7 decoding, display vs BPF capture filters, interactive hex viewer, `.pcap`/`.pcapng` export), and **Wi-Fi Analyzer** (active link diagnostics, real OS nearby AP scanner, live signal RSSI/% charts, 2.4/5/6 GHz channel & band analysis, local OUI vendor lookup, and local AP history). |
 | **Settings** | Controls polling intervals (`250ms` Turbo 4 Hz, `500ms`, `1000ms`, `1500ms`, `2000ms`, `5000ms`), chart timeframe (`30s`, `60s`, `120s`), temperature unit (`°C` / `°F`), CPU/GPU temperature badge toggles, compact process table toggle, live IPC latency/throughput diagnostics + 25-sample IPC speed benchmark, static hardware inspection, and **JSON telemetry snapshot export**. |
 
 Additional global controls include **Pause / Resume** telemetry freezing in the header, persistent settings in `localStorage` (`sysmon_settings`), and desktop system tray integration.
@@ -104,6 +104,35 @@ Export retained packets at any time in standard binary **`.pcap`** (classic libp
 - **`Permission Required`**: On Linux, inspect `/proc/self/status` `CapEff` or grant `cap_net_raw,cap_net_admin=eip` to the binary. On Windows, verify Npcap is installed and check Npcap's Administrator-only access setting.
 - **`BPF filter requires libpcap`**: Install `libpcap` on Linux (the `AF_PACKET` fallback supports live capture and Display Filters, but kernel BPF compilation requires `libpcap`).
 - **`Promiscuous mode sees host-only packets`**: Switched Ethernet ports and encrypted Wi-Fi links normally filter unicast frames for other hosts even when `PACKET_MR_PROMISC` / Npcap promiscuous mode is enabled.
+
+---
+
+## Wi-Fi Analyzer (Phase 5)
+
+The **Wi-Fi Analyzer** tab inside **Network** (`Network -> Wi-Fi Analyzer`) delivers real-time wireless connection diagnostics, nearby AP scanning, signal tracking, channel/band analysis, and local AP history while strictly adhering to OS security boundaries and honest telemetry reporting.
+
+### Platform Backends & Permissions
+- **Linux (`nmcli`, `iw`, `/sys/class/net`, `/proc/net/wireless`, `rfkill`)**:
+  - Uses safe `Command::new` argument arrays (`nmcli -t -f ... device wifi list`, `iw dev <iface> scan` / `iw dev <iface> link`) plus Linux wireless sysfs/procfs inspection (`/sys/class/net/<iface>/wireless`, `/proc/net/wireless`, `/sys/class/rfkill`).
+  - **Linux Permissions**: `nmcli device wifi list --rescan yes` uses NetworkManager PolicyKit (`org.freedesktop.NetworkManager.wifi.scan`); headless or `iw`-only setups may require `CAP_NET_ADMIN` for triggering active `iw scan` probes. SysMon Pro never invokes `nmcli -s` or reads saved Wi-Fi passwords/secrets.
+- **Windows 10 / 11 Native (`wlanapi.dll`)**:
+  - Dynamically loads `wlanapi.dll` via `GetSystemDirectoryW` + `LoadLibraryW` + `GetProcAddress` (`WlanOpenHandle`, `WlanEnumInterfaces`, `WlanQueryInterface`, `WlanScan`, `WlanGetNetworkBssList`, `WlanGetAvailableNetworkList`, `WlanFreeMemory`).
+  - Parses 802.11 HT/VHT/HE Information Elements for channel width (`20 / 40 / 80 / 160 MHz`), PHY generation (`802.11n/ac/ax/be`), RSSI (`dBm`), signal quality (`%`), and auth/cipher states.
+  - **Windows Location Requirement**: On Windows 10/11, `WlanScan` and BSSID retrieval require Location Services to be enabled for desktop apps under **Settings → Privacy & security → Location**. When `WlanScan` returns `ERROR_ACCESS_DENIED (5)` or Wlansvc is stopped, the UI displays explicit remediation guidance.
+
+### Scanning & Integrity Safeguards
+- **No Auto-Scan on Launch**: Opening the app or entering the **Wi-Fi Analyzer** tab only queries passive adapter/link state. Active RF rescans run strictly on explicit **`Scan Now`** clicks or opt-in **`Auto Scan`** (`Off` by default, `15s–300s` interval, hardware rescans throttled to `>= 8s`).
+- **Identity & Deduplication**: Access points are identified by normalized **BSSID** (`AA:BB:CC:DD:EE:FF`) so mesh/multi-AP deployments sharing one SSID are preserved distinctly while duplicate scan records per BSSID are merged cleanly. Hidden networks appear as `Hidden Network`.
+- **Band Classification**: Strictly derived from observed center frequency (`2400–2500 MHz` -> `2.4 GHz`, `4900–5925 MHz` -> `5 GHz`, `>5925–7125 MHz` -> `6 GHz`) — never inferred from SSID names.
+- **Channel Density vs. Airtime Disclaimer**: Channel charts report **Nearby AP count**, **Observed AP density**, and **Potential channel overlap** computed from scan beacon records. Scan beacons do not measure real-time radio airtime utilization, frame retries, or non-Wi-Fi RF interference; 5 GHz channel availability also depends on host regulatory domain and DFS radar rules.
+- **Local IEEE OUI Vendor Lookup**: BSSID vendor resolution runs entirely offline against an embedded OUI prefix table and inspects the MAC locally-administered/randomized bit (`0x02`). No external MAC vendor APIs are queried, and vendor matches carry an explicit hardware-identity disclaimer.
+- **Passive Diagnostic Security Policy**: Classifies `Open`, `WEP`, `WPA`, `WPA2`, `WPA3`, `WPA2 / WPA3 Mixed`, and `Enterprise (802.1X)` using OS metadata alongside an educational reference guide. SysMon Pro never attempts password recovery, handshake capture, deauthentication, or automated joining.
+- **Local Observation History (`wifi_history.json`)**: Stored strictly on the local machine (`~/.local/share/sysmon-pro/wifi_history.json` on Linux, `%APPDATA%\sysmon-pro\wifi_history.json` on Windows) with configurable retention (`1–30` days, default `7`), distinguishing `Currently Observed` vs `Not Currently Observed`, plus one-click history wipe.
+
+### Wi-Fi Analyzer Troubleshooting
+- **`Scan Permission Required` (Linux)**: Ensure `NetworkManager` is running and the current user is permitted for `org.freedesktop.NetworkManager.wifi.scan`, or grant `CAP_NET_ADMIN` if relying on `iw`.
+- **`Scan Permission Required` (Windows)**: Enable **Location services** and **Let desktop apps access your location** in Windows Privacy Settings.
+- **`No Wireless Adapter` / `Wi-Fi Disabled`**: Verify the wireless interface exists, hardware/rfkill switches are unblocked, and Wi-Fi radio is turned on.
 
 ---
 
@@ -162,6 +191,8 @@ Registered in `src-tauri/src/main.rs`:
 | `ping_target` | Command | `{ target: string, port?: number }` | Validates hostname/IP, runs native OS `ping` (ICMP), and falls back to async `TcpStream::connect` (2000ms timeout) if ICMP is blocked. |
 | `start_packet_capture` / `stop_packet_capture` / `get_packet_capture_*` / `export_packet_capture` | Commands | `PacketCaptureConfig`, `PacketFilter`, `format`, `filePath` | Phase 4 live packet capture lifecycle, display/BPF filtering, statistics, per-packet byte details, and `.pcap`/`.pcapng` binary export. |
 | `packet_stream` / `packet_capture_status` / `packet_statistics_stream` / `packet_capture_error` / `packet_export_progress` | Events | `PacketStreamBatch`, `PacketCaptureStatus`, `PacketStatistics`, `PacketExportProgress` | Real-time batched packet streaming (`250ms`), capture state notifications, throughput metrics, and export progress. |
+| `get_wifi_*` / `scan_wifi_networks` / `stop_wifi_scan` / `set_wifi_*` / `clear_wifi_history` | Commands | `interfaceName`, `forceRescan`, `enabled`, `intervalSecs`, `period`, `retentionDays` | Phase 5 Wi-Fi Analyzer capabilities, passive connection state, manual/opt-in scans, channel/band analysis, OUI details, and local observation history. |
+| `wifi_connection_stream` / `wifi_signal_stream` / `wifi_scan_started` / `wifi_scan_completed` / `wifi_scan_error` / `wifi_networks_updated` | Events | `WifiConnection`, `WifiSignalMeasurement`, `WifiScanStatus`, `WifiScanResult`, `WifiScanError` | Passive Wi-Fi link & signal streaming (active only while viewing Wi-Fi Analyzer) and scan lifecycle notifications. |
 
 ### Express HTTP REST Endpoints (Web Mode)
 Served on `http://0.0.0.0:3000` by `server.ts`:
@@ -174,6 +205,7 @@ Served on `http://0.0.0.0:3000` by `server.ts`:
 | `GET /api/system/network-ping` | `?target=1.1.1.1&port=443` | `PingResult` (`{ target, latencyMs, reachable, method, error, timestamp }`) |
 | `POST /api/system/kill` | `{ "pid": 1234 }` | `{ success: boolean, message: string }` (`400`/`403`/`500` on invalid, protected, or unauthorized PIDs) |
 | `GET/POST /api/network/packets/*` | `start`, `stop`, `pause`, `resume`, `clear`, `interfaces`, `permissions`, `status`, `statistics`, `filter/display`, `filter/capture`, `export`, `:id` | Phase 4 Live Packet Monitor API backed by Linux `AF_PACKET` host worker and `.pcap`/`.pcapng` binary export. |
+| `GET/POST/DELETE /api/network/wifi/*` | `capabilities`, `interfaces`, `connection`, `scan`, `scan/stop`, `scan/status`, `scan/auto`, `networks`, `networks/:id`, `signal-history`, `channels`, `bands`, `history`, `history/retention`, `security/guide` | Phase 5 Wi-Fi Analyzer API powered by host `HostWifiMonitor` (`server-wifi.ts`). |
 
 ### Unified Telemetry Data Contracts
 - **`SystemOverview`** (`src/types/system.ts` ↔ `src-tauri/src/models.rs`):
@@ -521,7 +553,7 @@ Three independent workflows build artifacts on pushes to `main`/`master`, pull r
 │   │   ├── disk/                       # mod.rs (/proc/diskstats & Windows PDH \LogicalDisk(*))
 │   │   ├── gpu/                        # mod.rs, detection.rs, nvidia.rs (NVML/nvidia-smi), amd.rs, intel.rs
 │   │   ├── memory/                     # mod.rs (/proc/meminfo & GlobalMemoryStatusEx + PDH)
-│   │   ├── network/                    # mod.rs (/sys/class/net + getifaddrs, GetAdaptersAddresses, async ping)
+│   │   ├── network/                    # Overview, applications, connections, packets, and wifi/ (Phase 5 Wi-Fi Analyzer)
 │   │   ├── platform/                   # mod.rs, linux.rs, windows.rs (OS detection, DMI/Registry, thread counts)
 │   │   ├── processes/                  # mod.rs (process inspection & guarded SIGTERM / WM_CLOSE + TerminateProcess)
 │   │   ├── models.rs                   # Unified Serde camelCase telemetry structs
@@ -530,6 +562,7 @@ Three independent workflows build artifacts on pushes to `main`/`master`, pull r
 │   ├── Cargo.toml                      # Rust dependencies & Windows 0.52 Win32/PDH/DXGI features
 │   ├── tauri.conf.json                 # Primary Tauri v2 + Windows NSIS/WiX bundle config
 │   └── tauri.linux.conf.json           # Linux .deb / .AppImage bundle override
+├── server-wifi.ts                      # Express Phase 5 Wi-Fi Analyzer host collector & parsers
 ├── server.ts                           # Express + Vite/static production server (port 3000)
 ├── package.json                        # Scripts & frontend/Node dependencies
 ├── package-lock.json                   # Cross-platform npm lockfile (Linux, Windows, macOS native packages)

@@ -17,6 +17,13 @@ use crate::network::packet_monitor::models::{
     PacketStatistics, PacketStreamBatch,
 };
 use crate::network::packet_monitor::PacketCaptureManager;
+use crate::network::wifi::models::{
+    WifiAccessPointDetails, WifiBandStatistics, WifiCapabilities, WifiChannelAnalysis,
+    WifiConnection, WifiHistoryResponse, WifiInterface, WifiNetwork, WifiScanResult, WifiScanStatus,
+    WifiSecurityGuideItem, WifiSignalHistory, WifiSignalMeasurement,
+};
+use crate::network::wifi::security::build_security_guide;
+use crate::network::wifi::WifiManager;
 use crate::network::{AdvancedNetworkMonitor, NetworkMonitor, NetworkStreamPayload};
 use crate::platform::{build_system_info, collect_static_platform_info, PlatformStaticInfo};
 use crate::processes::ProcessMonitor;
@@ -37,6 +44,7 @@ pub struct MonitorEngine {
     network_monitor: Mutex<NetworkMonitor>,
     advanced_network: Mutex<AdvancedNetworkMonitor>,
     packet_capture: Mutex<PacketCaptureManager>,
+    wifi: Mutex<WifiManager>,
     process_monitor: Mutex<ProcessMonitor>,
     static_platform: PlatformStaticInfo,
     boot_time_secs: u64,
@@ -67,6 +75,7 @@ impl MonitorEngine {
             network_monitor: Mutex::new(NetworkMonitor::new()),
             advanced_network: Mutex::new(AdvancedNetworkMonitor::new()),
             packet_capture: Mutex::new(PacketCaptureManager::new()),
+            wifi: Mutex::new(WifiManager::new()),
             process_monitor: Mutex::new(ProcessMonitor::new()),
             static_platform,
             boot_time_secs,
@@ -435,6 +444,9 @@ impl MonitorEngine {
     pub fn flush_network_history(&self) {
         let mut adv = self.advanced_network.lock().unwrap();
         adv.flush_history();
+        drop(adv);
+        let mut wifi = self.wifi.lock().unwrap();
+        wifi.history.flush_if_needed(true);
     }
 
     pub fn get_packet_capture_interfaces(&self) -> Vec<PacketCaptureInterface> {
@@ -555,5 +567,111 @@ impl MonitorEngine {
             sys.refresh_processes();
         }
         gaming.evaluate(&sys, cfg, manual_only_startup)
+    }
+
+    pub fn get_wifi_interfaces(&self) -> Vec<WifiInterface> {
+        let mut w = self.wifi.lock().unwrap();
+        w.get_interfaces()
+    }
+
+    pub fn set_wifi_interface(&self, iface: Option<String>) {
+        let mut w = self.wifi.lock().unwrap();
+        w.set_active_interface(iface);
+    }
+
+    pub fn get_wifi_capabilities(&self, force_refresh: Option<bool>) -> WifiCapabilities {
+        let mut w = self.wifi.lock().unwrap();
+        w.get_capabilities(force_refresh.unwrap_or(false))
+    }
+
+    pub fn get_wifi_connection(&self, iface: Option<String>) -> WifiConnection {
+        let sys_ifaces = self.get_network_interfaces();
+        let mut w = self.wifi.lock().unwrap();
+        w.get_connection(&sys_ifaces, iface.as_deref())
+    }
+
+    pub fn get_wifi_scan_status(&self) -> WifiScanStatus {
+        let w = self.wifi.lock().unwrap();
+        w.get_scan_status()
+    }
+
+    pub fn scan_wifi_networks(&self, iface: Option<String>, force_rescan: Option<bool>) -> WifiScanResult {
+        let mut w = self.wifi.lock().unwrap();
+        w.scan_networks(iface.as_deref(), force_rescan.unwrap_or(true))
+    }
+
+    pub fn stop_wifi_scan(&self) -> WifiScanStatus {
+        let mut w = self.wifi.lock().unwrap();
+        w.stop_scan()
+    }
+
+    pub fn set_wifi_auto_scan_config(&self, enabled: bool, interval_secs: Option<u64>) -> WifiScanStatus {
+        let mut w = self.wifi.lock().unwrap();
+        w.set_auto_scan_config(enabled, interval_secs)
+    }
+
+    pub fn get_wifi_networks(&self) -> Vec<WifiNetwork> {
+        let w = self.wifi.lock().unwrap();
+        w.get_networks()
+    }
+
+    pub fn get_wifi_network_details(&self, id: String) -> Option<WifiAccessPointDetails> {
+        let w = self.wifi.lock().unwrap();
+        w.get_network_details(&id)
+    }
+
+    pub fn get_wifi_signal(&self) -> Option<WifiSignalMeasurement> {
+        let sys_ifaces = self.get_network_interfaces();
+        let mut w = self.wifi.lock().unwrap();
+        w.get_signal(&sys_ifaces)
+    }
+
+    pub fn get_wifi_signal_history(&self, range_secs: Option<u64>) -> WifiSignalHistory {
+        let sys_ifaces = self.get_network_interfaces();
+        let mut w = self.wifi.lock().unwrap();
+        w.get_signal_history(range_secs, &sys_ifaces)
+    }
+
+    pub fn get_wifi_channel_analysis(&self) -> WifiChannelAnalysis {
+        let w = self.wifi.lock().unwrap();
+        w.get_channel_analysis()
+    }
+
+    pub fn get_wifi_band_statistics(&self) -> WifiBandStatistics {
+        let mut w = self.wifi.lock().unwrap();
+        w.get_band_statistics()
+    }
+
+    pub fn get_wifi_history(&self, period: Option<String>) -> WifiHistoryResponse {
+        let w = self.wifi.lock().unwrap();
+        w.get_history(period.as_deref())
+    }
+
+    pub fn set_wifi_retention_days(&self, days: u32) -> u32 {
+        let mut w = self.wifi.lock().unwrap();
+        w.set_retention_days(days)
+    }
+
+    pub fn clear_wifi_history(&self) -> WifiHistoryResponse {
+        let mut w = self.wifi.lock().unwrap();
+        w.clear_history()
+    }
+
+    pub fn get_wifi_security_guide(&self) -> Vec<WifiSecurityGuideItem> {
+        build_security_guide()
+    }
+
+    pub fn tick_wifi_stream(
+        &self,
+    ) -> Option<(WifiConnection, Option<WifiSignalMeasurement>, WifiScanStatus)> {
+        let sys_ifaces = self.get_network_interfaces();
+        let mut w = self.wifi.lock().unwrap();
+        let conn = w.tick_signal_only(&sys_ifaces)?;
+        let sig = w
+            .signal_tracker
+            .query_history(60, Some(&conn), conn.timestamp_ms)
+            .current;
+        let status = w.get_scan_status();
+        Some((conn, sig, status))
     }
 }

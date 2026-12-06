@@ -8,6 +8,7 @@ import si from 'systeminformation';
 import { createServer as createViteServer } from 'vite';
 import { hostNetworkMonitor } from './server-network';
 import { HostPacketMonitor } from './server-packet';
+import { buildSecurityGuide, hostWifiMonitor } from './server-wifi';
 
 const app = express();
 const PORT = 3000;
@@ -979,6 +980,120 @@ app.get('/api/network/packets/:id', (req, res) => {
     return res.status(404).json({ error: `Packet #${packetId} not found or evicted` });
   }
   res.json(details);
+});
+
+// Phase 5: Wi-Fi Analyzer API endpoints
+app.get('/api/network/wifi/capabilities', async (_req, res) => {
+  try {
+    res.json(await hostWifiMonitor.getCapabilities());
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to inspect Wi-Fi capabilities' });
+  }
+});
+
+app.get('/api/network/wifi/interfaces', async (_req, res) => {
+  try {
+    const caps = await hostWifiMonitor.getCapabilities();
+    res.json(caps.interfaces || []);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to list Wi-Fi interfaces' });
+  }
+});
+
+app.post('/api/network/wifi/interface', (req, res) => {
+  const iface = req.body?.interfaceName ? String(req.body.interfaceName) : null;
+  hostWifiMonitor.setInterface(iface);
+  res.json({ activeInterface: iface });
+});
+
+app.get('/api/network/wifi/connection', async (req, res) => {
+  try {
+    const iface = req.query.iface ? String(req.query.iface) : undefined;
+    res.json(await hostWifiMonitor.getConnection(iface));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to read current Wi-Fi connection' });
+  }
+});
+
+app.get('/api/network/wifi/scan/status', (_req, res) => {
+  res.json(hostWifiMonitor.getScanStatus());
+});
+
+app.post('/api/network/wifi/scan', async (req, res) => {
+  try {
+    const iface = req.body?.interfaceName ? String(req.body.interfaceName) : undefined;
+    const forceRescan = req.body?.forceRescan !== undefined ? Boolean(req.body.forceRescan) : true;
+    res.json(await hostWifiMonitor.scanNetworks(iface, forceRescan));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to scan Wi-Fi networks' });
+  }
+});
+
+app.post('/api/network/wifi/scan/stop', (_req, res) => {
+  res.json(hostWifiMonitor.stopScan());
+});
+
+app.post('/api/network/wifi/scan/config', (req, res) => {
+  const enabled = Boolean(req.body?.enabled);
+  const intervalSecs = req.body?.intervalSecs != null ? Number(req.body.intervalSecs) : undefined;
+  res.json(hostWifiMonitor.setAutoScanConfig(enabled, intervalSecs));
+});
+
+app.get('/api/network/wifi/networks', (_req, res) => {
+  res.json(hostWifiMonitor.getNetworks());
+});
+
+app.get('/api/network/wifi/networks/:id', (req, res) => {
+  const id = decodeURIComponent(req.params.id || '');
+  const details = hostWifiMonitor.getNetworkDetails(id);
+  if (!details) {
+    return res.status(404).json({ error: `Access point "${id}" not found in current scan results` });
+  }
+  res.json(details);
+});
+
+app.get('/api/network/wifi/signal', async (_req, res) => {
+  try {
+    const hist = await hostWifiMonitor.getSignalHistory(60);
+    res.json(hist.current);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to read current Wi-Fi signal' });
+  }
+});
+
+app.get('/api/network/wifi/signal/history', async (req, res) => {
+  try {
+    const range = req.query.range ? Number(req.query.range) : 300;
+    res.json(await hostWifiMonitor.getSignalHistory(Number.isFinite(range) ? range : 300));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to read Wi-Fi signal history' });
+  }
+});
+
+app.get('/api/network/wifi/channels', (_req, res) => {
+  res.json(hostWifiMonitor.getChannelAnalysis());
+});
+
+app.get('/api/network/wifi/bands', (_req, res) => {
+  res.json(hostWifiMonitor.getBandStatistics());
+});
+
+app.get('/api/network/wifi/history', (req, res) => {
+  const period = req.query.period ? String(req.query.period) : '7d';
+  res.json(hostWifiMonitor.getHistory(period));
+});
+
+app.post('/api/network/wifi/history/retention', (req, res) => {
+  const days = Number(req.body?.days || 7);
+  res.json({ retentionDays: hostWifiMonitor.setRetentionDays(Number.isFinite(days) ? days : 7) });
+});
+
+app.delete('/api/network/wifi/history', (_req, res) => {
+  res.json(hostWifiMonitor.clearHistory());
+});
+
+app.get('/api/network/wifi/security/guide', (_req, res) => {
+  res.json(buildSecurityGuide());
 });
 
 // Desktop Experience Host API endpoints (Web / Preview mode)

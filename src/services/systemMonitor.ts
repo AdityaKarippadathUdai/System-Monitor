@@ -43,6 +43,20 @@ import {
   PacketStatistics,
   PacketStreamBatch,
   BpfValidationResult,
+  WifiInterface,
+  WifiCapabilities,
+  WifiConnection,
+  WifiScanStatus,
+  WifiScanResult,
+  WifiScanError,
+  WifiNetwork,
+  WifiAccessPointDetails,
+  WifiSignalMeasurement,
+  WifiSignalHistory,
+  WifiChannelAnalysis,
+  WifiBandStatistics,
+  WifiHistoryResponse,
+  WifiSecurityGuideItem,
   SystemInfo,
   SystemOverview,
   PingResult,
@@ -153,6 +167,33 @@ export interface ISystemMonitorService {
     format: 'pcap' | 'pcapng',
     filePath?: string
   ): Promise<PacketExportResult>;
+
+  // Phase 5 Wi-Fi Analyzer APIs
+  setWifiMonitoringActive(active: boolean): Promise<boolean>;
+  subscribeToWifiConnectionStream(handler: (conn: WifiConnection) => void): Promise<UnlistenFn>;
+  subscribeToWifiSignalStream(handler: (sig: WifiSignalMeasurement) => void): Promise<UnlistenFn>;
+  subscribeToWifiScanStarted(handler: (status: WifiScanStatus) => void): Promise<UnlistenFn>;
+  subscribeToWifiScanCompleted(handler: (res: WifiScanResult | WifiScanStatus) => void): Promise<UnlistenFn>;
+  subscribeToWifiScanError(handler: (err: WifiScanError) => void): Promise<UnlistenFn>;
+  subscribeToWifiNetworksUpdated(handler: (nets: WifiNetwork[]) => void): Promise<UnlistenFn>;
+  getWifiInterfaces(): Promise<WifiInterface[]>;
+  setWifiInterface(interfaceName: string | null): Promise<void>;
+  getWifiCapabilities(forceRefresh?: boolean): Promise<WifiCapabilities>;
+  getWifiConnection(interfaceName?: string): Promise<WifiConnection>;
+  getWifiScanStatus(): Promise<WifiScanStatus>;
+  scanWifiNetworks(interfaceName?: string, forceRescan?: boolean): Promise<WifiScanResult>;
+  stopWifiScan(): Promise<WifiScanStatus>;
+  setWifiAutoScanConfig(enabled: boolean, intervalSecs?: number): Promise<WifiScanStatus>;
+  getWifiNetworks(): Promise<WifiNetwork[]>;
+  getWifiNetworkDetails(networkId: string): Promise<WifiAccessPointDetails | null>;
+  getWifiSignal(): Promise<WifiSignalMeasurement | null>;
+  getWifiSignalHistory(rangeSecs?: number): Promise<WifiSignalHistory>;
+  getWifiChannelAnalysis(): Promise<WifiChannelAnalysis>;
+  getWifiBandStatistics(): Promise<WifiBandStatistics>;
+  getWifiHistory(period?: string): Promise<WifiHistoryResponse>;
+  setWifiRetentionDays(days: number): Promise<number>;
+  clearWifiHistory(): Promise<WifiHistoryResponse>;
+  getWifiSecurityGuide(): Promise<WifiSecurityGuideItem[]>;
 }
 
 class RealSystemMonitorService implements ISystemMonitorService {
@@ -842,6 +883,236 @@ class RealSystemMonitorService implements ISystemMonitorService {
       fileSizeBytes: blob.size,
       message: `Downloaded ${exportedCount} packet(s) (${blob.size} bytes) as ${suggestedName}`,
     };
+  }
+
+  // Phase 5: Wi-Fi Analyzer APIs
+  async setWifiMonitoringActive(active: boolean): Promise<boolean> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<boolean>('set_wifi_monitoring_active', { active });
+    }
+    return active;
+  }
+
+  async subscribeToWifiConnectionStream(handler: (conn: WifiConnection) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<WifiConnection>('wifi_connection_stream', handler);
+  }
+
+  async subscribeToWifiSignalStream(handler: (sig: WifiSignalMeasurement) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<WifiSignalMeasurement>('wifi_signal_stream', handler);
+  }
+
+  async subscribeToWifiScanStarted(handler: (status: WifiScanStatus) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<WifiScanStatus>('wifi_scan_started', handler);
+  }
+
+  async subscribeToWifiScanCompleted(
+    handler: (res: WifiScanResult | WifiScanStatus) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<WifiScanResult | WifiScanStatus>('wifi_scan_completed', handler);
+  }
+
+  async subscribeToWifiScanError(handler: (err: WifiScanError) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<WifiScanError>('wifi_scan_error', handler);
+  }
+
+  async subscribeToWifiNetworksUpdated(handler: (nets: WifiNetwork[]) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<WifiNetwork[]>('wifi_networks_updated', handler);
+  }
+
+  async getWifiInterfaces(): Promise<WifiInterface[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiInterface[]>('get_wifi_interfaces');
+    }
+    const res = await fetch('/api/network/wifi/interfaces');
+    if (!res.ok) throw new Error(`Failed to list Wi-Fi interfaces: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async setWifiInterface(interfaceName: string | null): Promise<void> {
+    if (this.isTauriAvailable()) {
+      await invokeTauriCommand<void>('set_wifi_interface', { interfaceName });
+      return;
+    }
+    await fetch('/api/network/wifi/interface', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ interfaceName }),
+    });
+  }
+
+  async getWifiCapabilities(forceRefresh?: boolean): Promise<WifiCapabilities> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiCapabilities>('get_wifi_capabilities', {
+        forceRefresh: forceRefresh ?? null,
+      });
+    }
+    const res = await fetch('/api/network/wifi/capabilities');
+    if (!res.ok) throw new Error(`Failed to check Wi-Fi capabilities: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getWifiConnection(interfaceName?: string): Promise<WifiConnection> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiConnection>('get_wifi_connection', {
+        interfaceName: interfaceName ?? null,
+      });
+    }
+    const qs = interfaceName ? `?iface=${encodeURIComponent(interfaceName)}` : '';
+    const res = await fetch(`/api/network/wifi/connection${qs}`);
+    if (!res.ok) throw new Error(`Failed to read current Wi-Fi connection: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getWifiScanStatus(): Promise<WifiScanStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiScanStatus>('get_wifi_scan_status');
+    }
+    const res = await fetch('/api/network/wifi/scan/status');
+    if (!res.ok) throw new Error(`Failed to read Wi-Fi scan status: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async scanWifiNetworks(interfaceName?: string, forceRescan?: boolean): Promise<WifiScanResult> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiScanResult>('scan_wifi_networks', {
+        interfaceName: interfaceName ?? null,
+        forceRescan: forceRescan ?? true,
+      });
+    }
+    const res = await fetch('/api/network/wifi/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ interfaceName: interfaceName ?? null, forceRescan: forceRescan ?? true }),
+    });
+    if (!res.ok) throw new Error(`Failed to scan Wi-Fi networks: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async stopWifiScan(): Promise<WifiScanStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiScanStatus>('stop_wifi_scan');
+    }
+    const res = await fetch('/api/network/wifi/scan/stop', { method: 'POST' });
+    if (!res.ok) throw new Error(`Failed to stop Wi-Fi scan: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async setWifiAutoScanConfig(enabled: boolean, intervalSecs?: number): Promise<WifiScanStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiScanStatus>('set_wifi_auto_scan_config', {
+        enabled,
+        intervalSecs: intervalSecs ?? null,
+      });
+    }
+    const res = await fetch('/api/network/wifi/scan/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled, intervalSecs }),
+    });
+    if (!res.ok) throw new Error(`Failed to update auto-scan config: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getWifiNetworks(): Promise<WifiNetwork[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiNetwork[]>('get_wifi_networks');
+    }
+    const res = await fetch('/api/network/wifi/networks');
+    if (!res.ok) throw new Error(`Failed to read Wi-Fi networks: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getWifiNetworkDetails(networkId: string): Promise<WifiAccessPointDetails | null> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiAccessPointDetails | null>('get_wifi_network_details', {
+        networkId,
+      });
+    }
+    const res = await fetch(`/api/network/wifi/networks/${encodeURIComponent(networkId)}`);
+    if (!res.ok) return null;
+    return await res.json();
+  }
+
+  async getWifiSignal(): Promise<WifiSignalMeasurement | null> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiSignalMeasurement | null>('get_wifi_signal');
+    }
+    const res = await fetch('/api/network/wifi/signal');
+    if (!res.ok) return null;
+    return await res.json();
+  }
+
+  async getWifiSignalHistory(rangeSecs?: number): Promise<WifiSignalHistory> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiSignalHistory>('get_wifi_signal_history', {
+        rangeSecs: rangeSecs ?? null,
+      });
+    }
+    const qs = rangeSecs != null ? `?range=${encodeURIComponent(String(rangeSecs))}` : '';
+    const res = await fetch(`/api/network/wifi/signal/history${qs}`);
+    if (!res.ok) throw new Error(`Failed to read Wi-Fi signal history: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getWifiChannelAnalysis(): Promise<WifiChannelAnalysis> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiChannelAnalysis>('get_wifi_channel_analysis');
+    }
+    const res = await fetch('/api/network/wifi/channels');
+    if (!res.ok) throw new Error(`Failed to analyze Wi-Fi channels: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getWifiBandStatistics(): Promise<WifiBandStatistics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiBandStatistics>('get_wifi_band_statistics');
+    }
+    const res = await fetch('/api/network/wifi/bands');
+    if (!res.ok) throw new Error(`Failed to analyze Wi-Fi bands: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getWifiHistory(period?: string): Promise<WifiHistoryResponse> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiHistoryResponse>('get_wifi_history', {
+        period: period ?? null,
+      });
+    }
+    const qs = period ? `?period=${encodeURIComponent(period)}` : '';
+    const res = await fetch(`/api/network/wifi/history${qs}`);
+    if (!res.ok) throw new Error(`Failed to read Wi-Fi history: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async setWifiRetentionDays(days: number): Promise<number> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<number>('set_wifi_retention_days', { days });
+    }
+    const res = await fetch('/api/network/wifi/history/retention', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ days }),
+    });
+    const data = await res.json();
+    return Number(data?.retentionDays ?? days);
+  }
+
+  async clearWifiHistory(): Promise<WifiHistoryResponse> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiHistoryResponse>('clear_wifi_history');
+    }
+    const res = await fetch('/api/network/wifi/history', { method: 'DELETE' });
+    if (!res.ok) throw new Error(`Failed to clear Wi-Fi history: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getWifiSecurityGuide(): Promise<WifiSecurityGuideItem[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<WifiSecurityGuideItem[]>('get_wifi_security_guide');
+    }
+    const res = await fetch('/api/network/wifi/security/guide');
+    if (!res.ok) throw new Error(`Failed to load Wi-Fi security guide: ${res.statusText}`);
+    return await res.json();
   }
 
   async pingTarget(target: string, port?: number): Promise<PingResult> {

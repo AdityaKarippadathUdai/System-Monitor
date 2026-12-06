@@ -84,6 +84,36 @@ export type {
   PacketTimeRange,
 } from './packet';
 
+export type {
+  WifiBand,
+  WifiSecurity,
+  WifiStandard,
+  WifiSignalQuality,
+  WifiCapabilityStatus,
+  WifiInterface,
+  WifiCapabilities,
+  WifiConnection,
+  WifiNetwork,
+  WifiScanError,
+  WifiScanStatus,
+  WifiScanResult,
+  WifiSignalMeasurement,
+  WifiSignalHistory,
+  WifiChannel,
+  WifiBandSummary,
+  WifiChannelAnalysis,
+  WifiBandStatistics,
+  WifiHistoryEntry,
+  WifiHistorySignalSample,
+  WifiHistoryResponse,
+  WifiAccessPointDetails,
+  WifiSecurityGuideItem,
+  WifiHistoryPeriod,
+  WifiSignalRange,
+  WifiSortField,
+  WifiSignalUnitMode,
+} from './wifi';
+
 export type NetworkInterfaceType = 'wifi' | 'ethernet' | 'vpn' | 'virtual' | 'loopback';
 
 export interface NetworkInterface {

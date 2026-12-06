@@ -34,6 +34,11 @@ use network::packet_monitor::models::{
     PacketCaptureConfig, PacketCaptureInterface, PacketCapturePermissions, PacketCaptureStatus,
     PacketDetails, PacketExportResult, PacketFilter, PacketMetadata, PacketStatistics,
 };
+use network::wifi::models::{
+    WifiAccessPointDetails, WifiBandStatistics, WifiCapabilities, WifiChannelAnalysis,
+    WifiConnection, WifiHistoryResponse, WifiInterface, WifiNetwork, WifiScanResult, WifiScanStatus,
+    WifiSecurityGuideItem, WifiSignalHistory, WifiSignalMeasurement,
+};
 use shortcuts::GlobalShortcutManager;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -48,6 +53,7 @@ pub struct AppState {
     pub poll_interval_ms: Arc<AtomicU64>,
     pub network_active: Arc<AtomicBool>,
     pub network_interval_ms: Arc<AtomicU64>,
+    pub wifi_active: Arc<AtomicBool>,
     pub monitoring_enabled: Arc<AtomicBool>,
     pub manual_gaming_only_startup: Arc<AtomicBool>,
     pub force_quit: Arc<AtomicBool>,
@@ -493,6 +499,192 @@ async fn ping_target(target: String, port: Option<u16>) -> PingResult {
 }
 
 #[tauri::command]
+fn set_wifi_monitoring_active(active: bool, state: State<'_, AppState>) -> bool {
+    state.wifi_active.store(active, Ordering::Relaxed);
+    active
+}
+
+#[tauri::command]
+async fn get_wifi_interfaces(state: State<'_, AppState>) -> Result<Vec<WifiInterface>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_wifi_interfaces())
+        .await
+        .map_err(|e| format!("Failed to list Wi-Fi interfaces: {}", e))
+}
+
+#[tauri::command]
+fn set_wifi_interface(interface_name: Option<String>, state: State<'_, AppState>) {
+    state.engine.set_wifi_interface(interface_name);
+}
+
+#[tauri::command]
+async fn get_wifi_capabilities(
+    force_refresh: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<WifiCapabilities, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_wifi_capabilities(force_refresh))
+        .await
+        .map_err(|e| format!("Failed to check Wi-Fi capabilities: {}", e))
+}
+
+#[tauri::command]
+async fn get_wifi_connection(
+    interface_name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<WifiConnection, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_wifi_connection(interface_name))
+        .await
+        .map_err(|e| format!("Failed to inspect Wi-Fi connection: {}", e))
+}
+
+#[tauri::command]
+async fn get_wifi_scan_status(state: State<'_, AppState>) -> Result<WifiScanStatus, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_wifi_scan_status())
+        .await
+        .map_err(|e| format!("Failed to read Wi-Fi scan status: {}", e))
+}
+
+#[tauri::command]
+async fn scan_wifi_networks(
+    interface_name: Option<String>,
+    force_rescan: Option<bool>,
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<WifiScanResult, String> {
+    let pre_status = state.engine.get_wifi_scan_status();
+    let _ = app_handle.emit("wifi_scan_started", &pre_status);
+    let engine = state.engine.clone();
+    let result = tokio::task::spawn_blocking(move || engine.scan_wifi_networks(interface_name, force_rescan))
+        .await
+        .map_err(|e| format!("Failed to scan Wi-Fi networks: {}", e))?;
+    if let Some(ref err) = result.status.last_error {
+        let _ = app_handle.emit("wifi_scan_error", err);
+    } else {
+        let _ = app_handle.emit("wifi_scan_completed", &result);
+        let _ = app_handle.emit("wifi_networks_updated", &result.networks);
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+async fn stop_wifi_scan(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<WifiScanStatus, String> {
+    let engine = state.engine.clone();
+    let status = tokio::task::spawn_blocking(move || engine.stop_wifi_scan())
+        .await
+        .map_err(|e| format!("Failed to stop Wi-Fi scan: {}", e))?;
+    let _ = app_handle.emit("wifi_scan_completed", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+fn set_wifi_auto_scan_config(
+    enabled: bool,
+    interval_secs: Option<u64>,
+    state: State<'_, AppState>,
+) -> WifiScanStatus {
+    state.engine.set_wifi_auto_scan_config(enabled, interval_secs)
+}
+
+#[tauri::command]
+async fn get_wifi_networks(state: State<'_, AppState>) -> Result<Vec<WifiNetwork>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_wifi_networks())
+        .await
+        .map_err(|e| format!("Failed to get scanned Wi-Fi networks: {}", e))
+}
+
+#[tauri::command]
+async fn get_wifi_network_details(
+    network_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<WifiAccessPointDetails>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_wifi_network_details(network_id))
+        .await
+        .map_err(|e| format!("Failed to read access point details: {}", e))
+}
+
+#[tauri::command]
+async fn get_wifi_signal(state: State<'_, AppState>) -> Result<Option<WifiSignalMeasurement>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_wifi_signal())
+        .await
+        .map_err(|e| format!("Failed to read Wi-Fi signal: {}", e))
+}
+
+#[tauri::command]
+async fn get_wifi_signal_history(
+    range_secs: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<WifiSignalHistory, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_wifi_signal_history(range_secs))
+        .await
+        .map_err(|e| format!("Failed to read Wi-Fi signal history: {}", e))
+}
+
+#[tauri::command]
+async fn get_wifi_channel_analysis(
+    state: State<'_, AppState>,
+) -> Result<WifiChannelAnalysis, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_wifi_channel_analysis())
+        .await
+        .map_err(|e| format!("Failed to analyze Wi-Fi channels: {}", e))
+}
+
+#[tauri::command]
+async fn get_wifi_band_statistics(
+    state: State<'_, AppState>,
+) -> Result<WifiBandStatistics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_wifi_band_statistics())
+        .await
+        .map_err(|e| format!("Failed to analyze Wi-Fi bands: {}", e))
+}
+
+#[tauri::command]
+async fn get_wifi_history(
+    period: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<WifiHistoryResponse, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_wifi_history(period))
+        .await
+        .map_err(|e| format!("Failed to read Wi-Fi history: {}", e))
+}
+
+#[tauri::command]
+async fn set_wifi_retention_days(
+    days: u32,
+    state: State<'_, AppState>,
+) -> Result<u32, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.set_wifi_retention_days(days))
+        .await
+        .map_err(|e| format!("Failed to update Wi-Fi retention setting: {}", e))
+}
+
+#[tauri::command]
+async fn clear_wifi_history(state: State<'_, AppState>) -> Result<WifiHistoryResponse, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.clear_wifi_history())
+        .await
+        .map_err(|e| format!("Failed to clear Wi-Fi history: {}", e))
+}
+
+#[tauri::command]
+fn get_wifi_security_guide(state: State<'_, AppState>) -> Vec<WifiSecurityGuideItem> {
+    state.engine.get_wifi_security_guide()
+}
+
+#[tauri::command]
 async fn get_desktop_state(state: State<'_, AppState>) -> Result<DesktopTelemetryPayload, String> {
     let engine = state.engine.clone();
     let desktop = state.desktop.clone();
@@ -784,6 +976,7 @@ fn main() {
     ));
     let network_active = Arc::new(AtomicBool::new(false));
     let network_interval_ms = Arc::new(AtomicU64::new(1000));
+    let wifi_active = Arc::new(AtomicBool::new(false));
     let monitoring_enabled = Arc::new(AtomicBool::new(true));
     let manual_gaming_only_startup = Arc::new(AtomicBool::new(
         initial_cfg.startup.manual_gaming_mode_only,
@@ -799,6 +992,7 @@ fn main() {
     let state_interval = poll_interval_ms.clone();
     let state_net_active = network_active.clone();
     let state_net_interval = network_interval_ms.clone();
+    let state_wifi_active = wifi_active.clone();
     let state_monitoring = monitoring_enabled.clone();
     let state_manual_gaming = manual_gaming_only_startup.clone();
     let state_force_quit = force_quit.clone();
@@ -814,6 +1008,7 @@ fn main() {
             poll_interval_ms: state_interval,
             network_active: state_net_active,
             network_interval_ms: state_net_interval,
+            wifi_active: state_wifi_active,
             monitoring_enabled: state_monitoring,
             manual_gaming_only_startup: state_manual_gaming,
             force_quit: state_force_quit,
@@ -1056,6 +1251,60 @@ fn main() {
                         }
                     }
                 });
+
+                // Dedicated passive Wi-Fi connection/signal stream & opt-in auto-scan timer
+                let wifi_app_handle = app.handle().clone();
+                let wifi_engine = engine.clone();
+                let wifi_active_flag = wifi_active.clone();
+                let wifi_shutdown = shutdown.clone();
+                tauri::async_runtime::spawn(async move {
+                    while !wifi_shutdown.load(Ordering::Relaxed) {
+                        if !wifi_active_flag.load(Ordering::Relaxed) {
+                            tokio::time::sleep(tokio::time::Duration::from_millis(600)).await;
+                            continue;
+                        }
+
+                        tokio::time::sleep(tokio::time::Duration::from_millis(1250)).await;
+                        if wifi_shutdown.load(Ordering::Relaxed) || !wifi_active_flag.load(Ordering::Relaxed) {
+                            continue;
+                        }
+
+                        let engine_ref = wifi_engine.clone();
+                        if let Ok(Some((conn, sig_opt, scan_status))) =
+                            tokio::task::spawn_blocking(move || engine_ref.tick_wifi_stream()).await
+                        {
+                            let _ = wifi_app_handle.emit("wifi_connection_stream", &conn);
+                            if let Some(sig) = sig_opt {
+                                let _ = wifi_app_handle.emit("wifi_signal_stream", &sig);
+                            }
+
+                            if scan_status.auto_scan_enabled && !scan_status.scanning {
+                                let now_ms = network::wifi::now_epoch_ms();
+                                let interval_ms = scan_status.auto_scan_interval_secs.max(15) * 1000;
+                                let due = scan_status
+                                    .last_scan_completed_ms
+                                    .map(|prev| now_ms.saturating_sub(prev) >= interval_ms)
+                                    .unwrap_or(true);
+                                if due {
+                                    let _ = wifi_app_handle.emit("wifi_scan_started", &scan_status);
+                                    let scan_engine = wifi_engine.clone();
+                                    if let Ok(res) = tokio::task::spawn_blocking(move || {
+                                        scan_engine.scan_wifi_networks(None, Some(true))
+                                    })
+                                    .await
+                                    {
+                                        if let Some(ref err) = res.status.last_error {
+                                            let _ = wifi_app_handle.emit("wifi_scan_error", err);
+                                        } else {
+                                            let _ = wifi_app_handle.emit("wifi_scan_completed", &res);
+                                            let _ = wifi_app_handle.emit("wifi_networks_updated", &res.networks);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
             }
 
             Ok(())
@@ -1101,6 +1350,25 @@ fn main() {
             get_packet_statistics,
             export_packet_capture,
             ping_target,
+            set_wifi_monitoring_active,
+            get_wifi_interfaces,
+            set_wifi_interface,
+            get_wifi_capabilities,
+            get_wifi_connection,
+            get_wifi_scan_status,
+            scan_wifi_networks,
+            stop_wifi_scan,
+            set_wifi_auto_scan_config,
+            get_wifi_networks,
+            get_wifi_network_details,
+            get_wifi_signal,
+            get_wifi_signal_history,
+            get_wifi_channel_analysis,
+            get_wifi_band_statistics,
+            get_wifi_history,
+            set_wifi_retention_days,
+            clear_wifi_history,
+            get_wifi_security_guide,
             get_desktop_state,
             get_desktop_config,
             update_desktop_config,

@@ -12,11 +12,13 @@ import {
   Layers,
   Cable,
   Radio,
+  Wifi,
 } from 'lucide-react';
 import { useNetworkStore } from '../stores/network-store';
 import { useApplicationNetworkStore } from '../stores/application-network-store';
 import { useConnectionStore } from '../stores/connection-store';
 import { usePacketStore } from '../stores/packet-store';
+import { useWifiStore } from '../stores/wifi-store';
 import { systemMonitorService } from '../services/systemMonitor';
 import { NetworkOverviewCards } from '../components/network/NetworkOverviewCards';
 import { NetworkTrafficChart } from '../components/network/NetworkTrafficChart';
@@ -30,6 +32,7 @@ import { ApplicationNetworkMonitor } from '../components/network/applications/Ap
 import { ApplicationDetails } from '../components/network/applications/ApplicationDetails';
 import { NetworkConnections } from '../components/network/connections/NetworkConnections';
 import { PacketMonitorPage } from '../components/network/packets/PacketMonitorPage';
+import { WifiAnalyzerPage } from '../components/network/wifi/WifiAnalyzerPage';
 
 const INTERVAL_OPTIONS = [
   { label: '500 ms', value: 500 },
@@ -113,6 +116,20 @@ export const NetworkPage: React.FC = () => {
     setExportProgress: setPacketExportProgress,
     pollExpressTick: pollPacketExpressTick,
   } = usePacketStore();
+
+  const {
+    scanStatus: wifiScanStatus,
+    networks: wifiNetworks,
+    initialize: initializeWifi,
+    refreshPassiveTelemetry: refreshWifiPassive,
+    applyConnectionUpdate: applyWifiConnectionUpdate,
+    applySignalSample: applyWifiSignalSample,
+    applyScanStarted: applyWifiScanStarted,
+    applyScanCompleted: applyWifiScanCompleted,
+    applyScanError: applyWifiScanError,
+    applyNetworksUpdated: applyWifiNetworksUpdated,
+    scanNow: triggerWifiScanNow,
+  } = useWifiStore();
 
   useEffect(() => {
     let unlistenNet: (() => void) | null = null;
@@ -273,6 +290,99 @@ export const NetworkPage: React.FC = () => {
     pollPacketExpressTick,
   ]);
 
+  // Phase 5: Passive Wi-Fi connection/signal telemetry & opt-in auto-scan when viewing Wi-Fi Analyzer tab
+  useEffect(() => {
+    if (activeTab !== 'wifi') {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenConn: (() => void) | null = null;
+    let unlistenSig: (() => void) | null = null;
+    let unlistenScanStart: (() => void) | null = null;
+    let unlistenScanDone: (() => void) | null = null;
+    let unlistenScanErr: (() => void) | null = null;
+    let unlistenNets: (() => void) | null = null;
+    let passiveTimer: number | null = null;
+    let autoScanTimer: number | null = null;
+
+    const attachWifi = async () => {
+      if (!useWifiStore.getState().capabilities) {
+        await initializeWifi();
+      } else {
+        await refreshWifiPassive();
+      }
+      if (cancelled) return;
+
+      await systemMonitorService.setWifiMonitoringActive(true);
+      if (cancelled) return;
+
+      if (systemMonitorService.isTauriAvailable()) {
+        unlistenConn = await systemMonitorService.subscribeToWifiConnectionStream((conn) => {
+          if (!cancelled) applyWifiConnectionUpdate(conn);
+        });
+        unlistenSig = await systemMonitorService.subscribeToWifiSignalStream((sig) => {
+          if (!cancelled) applyWifiSignalSample(sig);
+        });
+        unlistenScanStart = await systemMonitorService.subscribeToWifiScanStarted((st) => {
+          if (!cancelled) applyWifiScanStarted(st);
+        });
+        unlistenScanDone = await systemMonitorService.subscribeToWifiScanCompleted((res) => {
+          if (!cancelled) applyWifiScanCompleted(res);
+        });
+        unlistenScanErr = await systemMonitorService.subscribeToWifiScanError((err) => {
+          if (!cancelled) applyWifiScanError(err);
+        });
+        unlistenNets = await systemMonitorService.subscribeToWifiNetworksUpdated((nets) => {
+          if (!cancelled) applyWifiNetworksUpdated(nets);
+        });
+      } else {
+        passiveTimer = window.setInterval(() => {
+          if (!cancelled) {
+            void refreshWifiPassive();
+          }
+        }, 1500);
+
+        if (wifiScanStatus?.autoScanEnabled) {
+          const ivMs = Math.max(15000, (wifiScanStatus.autoScanIntervalSecs || 30) * 1000);
+          autoScanTimer = window.setInterval(() => {
+            if (!cancelled && !useWifiStore.getState().isScanning) {
+              void triggerWifiScanNow();
+            }
+          }, ivMs);
+        }
+      }
+    };
+
+    void attachWifi();
+
+    return () => {
+      cancelled = true;
+      if (unlistenConn) unlistenConn();
+      if (unlistenSig) unlistenSig();
+      if (unlistenScanStart) unlistenScanStart();
+      if (unlistenScanDone) unlistenScanDone();
+      if (unlistenScanErr) unlistenScanErr();
+      if (unlistenNets) unlistenNets();
+      if (passiveTimer !== null) window.clearInterval(passiveTimer);
+      if (autoScanTimer !== null) window.clearInterval(autoScanTimer);
+      void systemMonitorService.setWifiMonitoringActive(false);
+    };
+  }, [
+    activeTab,
+    wifiScanStatus?.autoScanEnabled,
+    wifiScanStatus?.autoScanIntervalSecs,
+    initializeWifi,
+    refreshWifiPassive,
+    applyWifiConnectionUpdate,
+    applyWifiSignalSample,
+    applyWifiScanStarted,
+    applyWifiScanCompleted,
+    applyWifiScanError,
+    applyWifiNetworksUpdated,
+    triggerWifiScanNow,
+  ]);
+
   const lastUpdatedText = lastUpdated
     ? new Date(lastUpdated).toLocaleTimeString([], {
         hour12: false,
@@ -380,14 +490,34 @@ export const NetworkPage: React.FC = () => {
               }`}
             >
               <Radio className="w-3 h-3" />
-              <span>
-                Packet Monitor
-                {packetStatus && packetStatus.retainedPackets > 0
-                  ? ` (${packetStatus.retainedPackets})`
-                  : ''}
-              </span>
-            </button>
-          </div>
+                <span>
+                  Packet Monitor
+                  {packetStatus && packetStatus.retainedPackets > 0
+                    ? ` (${packetStatus.retainedPackets})`
+                    : ''}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('wifi');
+                  if (selectedPid !== null) void selectApplication(null);
+                  if (inspectedInterfaceName !== null) void inspectInterface(null);
+                  if (selectedConnectionId !== null) void selectConnection(null);
+                }}
+                className={`px-2.5 py-1 text-[11px] font-mono-num rounded inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'wifi'
+                    ? 'bg-[#162230] text-cyan-300 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Wifi className="w-3 h-3" />
+                <span>
+                  Wi-Fi Analyzer
+                  {wifiNetworks.length > 0 ? ` (${wifiNetworks.length})` : ''}
+                </span>
+              </button>
+            </div>
 
           {/* Interface Quick Selector */}
           {overview && overview.interfaces.length > 0 && (
@@ -480,6 +610,9 @@ export const NetworkPage: React.FC = () => {
               if (activeTab === 'connections') {
                 void refreshConnectionSnapshot();
               }
+              if (activeTab === 'wifi') {
+                void refreshWifiPassive();
+              }
             }}
             className="px-2.5 py-1.5 rounded bg-[#101720] hover:bg-[#16202C] border border-[#1A2633] text-xs font-mono-num text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
@@ -561,6 +694,9 @@ export const NetworkPage: React.FC = () => {
       ) : activeTab === 'packets' ? (
         /* Phase 4: Dedicated Live Packet Monitor Tab */
         <PacketMonitorPage />
+      ) : activeTab === 'wifi' ? (
+        /* Phase 5: Dedicated Wi-Fi Analyzer Tab */
+        <WifiAnalyzerPage />
       ) : (
         overview && (
           <>
