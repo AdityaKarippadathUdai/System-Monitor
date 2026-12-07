@@ -1,6 +1,7 @@
 pub mod attribution;
 pub mod connection_monitor;
 pub mod connections;
+pub mod dns;
 pub mod history;
 pub mod icons;
 pub mod interfaces;

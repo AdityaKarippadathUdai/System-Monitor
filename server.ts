@@ -9,10 +9,12 @@ import { createServer as createViteServer } from 'vite';
 import { hostNetworkMonitor } from './server-network';
 import { HostPacketMonitor } from './server-packet';
 import { buildSecurityGuide, hostWifiMonitor } from './server-wifi';
+import { hostDnsMonitor } from './server-dns';
 
 const app = express();
 const PORT = 3000;
 const hostPacketMonitor = new HostPacketMonitor();
+hostDnsMonitor.attachPacketMonitor(hostPacketMonitor);
 
 app.use(express.json());
 
@@ -1096,6 +1098,170 @@ app.get('/api/network/wifi/security/guide', (_req, res) => {
   res.json(buildSecurityGuide());
 });
 
+// Phase 6: DNS Monitor API endpoints (static routes precede parameterized /:id)
+app.get('/api/network/dns/status', async (_req, res) => {
+  try {
+    const data = await hostNetworkMonitor.collectInterfaces();
+    res.json(await hostDnsMonitor.getStatus(data.interfaces));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to read DNS monitor status' });
+  }
+});
+
+app.post('/api/network/dns/start', async (req, res) => {
+  try {
+    const data = await hostNetworkMonitor.collectInterfaces();
+    const ifaceName = req.body?.interfaceName ? String(req.body.interfaceName) : null;
+    const status = await hostDnsMonitor.startMonitoring(ifaceName, data.interfaces);
+    res.json(status);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to start DNS monitoring' });
+  }
+});
+
+app.post('/api/network/dns/stop', async (_req, res) => {
+  try {
+    const data = await hostNetworkMonitor.collectInterfaces();
+    res.json(await hostDnsMonitor.stopMonitoring(data.interfaces));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to stop DNS monitoring' });
+  }
+});
+
+app.get('/api/network/dns/queries', (req, res) => {
+  const filter: any = {
+    search: req.query.search ? String(req.query.search) : undefined,
+    queryType: req.query.queryType ? String(req.query.queryType) : undefined,
+    status: req.query.status ? String(req.query.status) : undefined,
+    transport: req.query.transport ? String(req.query.transport) : undefined,
+    dnsServer: req.query.dnsServer ? String(req.query.dnsServer) : undefined,
+    clientIp: req.query.clientIp ? String(req.query.clientIp) : undefined,
+    timeRange: req.query.timeRange ? String(req.query.timeRange) : undefined,
+    minResponseMs: req.query.minResponseMs != null ? Number(req.query.minResponseMs) : undefined,
+    maxResponseMs: req.query.maxResponseMs != null ? Number(req.query.maxResponseMs) : undefined,
+    limit: req.query.limit != null ? Number(req.query.limit) : undefined,
+  };
+  res.json(hostDnsMonitor.getQueries(filter));
+});
+
+app.get('/api/network/dns/queries/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Invalid DNS query ID' });
+  }
+  const details = hostDnsMonitor.getQueryDetails(id);
+  if (!details) {
+    return res.status(404).json({ error: `DNS transaction #${id} not found or evicted` });
+  }
+  res.json(details);
+});
+
+app.get('/api/network/dns/servers', async (_req, res) => {
+  try {
+    const data = await hostNetworkMonitor.collectInterfaces();
+    res.json(await hostDnsMonitor.getServerConfiguration(data.interfaces));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to inspect DNS servers' });
+  }
+});
+
+app.get('/api/network/dns/statistics', async (_req, res) => {
+  try {
+    const data = await hostNetworkMonitor.collectInterfaces();
+    res.json(await hostDnsMonitor.getStatistics(data.interfaces));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to compute DNS statistics' });
+  }
+});
+
+app.get('/api/network/dns/analytics/domains', (req, res) => {
+  const win = req.query.window ? String(req.query.window) : '1h';
+  res.json(hostDnsMonitor.getDomainAnalytics(win));
+});
+
+app.get('/api/network/dns/analytics/domain', (req, res) => {
+  const domain = String(req.query.domain || '').trim();
+  if (!domain) {
+    return res.status(400).json({ error: 'Missing domain query parameter.' });
+  }
+  res.json(hostDnsMonitor.getDomainDetails(domain));
+});
+
+app.get('/api/network/dns/performance', (req, res) => {
+  const win = req.query.window ? String(req.query.window) : '15m';
+  const dnsServer = req.query.dnsServer ? String(req.query.dnsServer) : undefined;
+  const queryType = req.query.queryType ? String(req.query.queryType) : undefined;
+  res.json(hostDnsMonitor.getPerformance(win, dnsServer, queryType));
+});
+
+app.get('/api/network/dns/history', (req, res) => {
+  const period = req.query.period ? String(req.query.period) : '24h';
+  const limit = req.query.limit != null ? Number(req.query.limit) : 500;
+  res.json(hostDnsMonitor.getHistory(period, Number.isFinite(limit) ? limit : 500));
+});
+
+app.post('/api/network/dns/history/retention', (req, res) => {
+  const days = Number(req.body?.days || 7);
+  res.json({ retentionDays: hostDnsMonitor.setRetentionDays(Number.isFinite(days) ? days : 7) });
+});
+
+app.post('/api/network/dns/privacy', (req, res) => {
+  const persistHistory = Boolean(req.body?.persistHistory);
+  const retentionDays = Number(req.body?.retentionDays || 7);
+  const maxInMemoryQueries =
+    req.body?.maxInMemoryQueries != null ? Number(req.body.maxInMemoryQueries) : undefined;
+  res.json(hostDnsMonitor.setPrivacyConfig(persistHistory, retentionDays, maxInMemoryQueries));
+});
+
+app.delete('/api/network/dns/history', (_req, res) => {
+  res.json(hostDnsMonitor.clearHistory());
+});
+
+app.get('/api/network/dns/export', (req, res) => {
+  const fmt = String(req.query.format || 'csv').toLowerCase() === 'json' ? 'json' : 'csv';
+  const exported = hostDnsMonitor.exportHistoryBuffer(fmt);
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  res.setHeader('Content-Type', exported.mime);
+  res.setHeader('Content-Disposition', `attachment; filename="sysmon-dns-history-${ts}.${fmt}"`);
+  res.setHeader('X-Export-Count', String(exported.count));
+  res.send(exported.content);
+});
+
+app.post('/api/network/dns/export', (req, res) => {
+  const fmt = String(req.body?.format || 'csv').toLowerCase() === 'json' ? 'json' : 'csv';
+  const filePath = String(req.body?.filePath || '');
+  res.json(hostDnsMonitor.exportHistoryToFile(filePath, fmt));
+});
+
+app.get('/api/network/dns/diagnostics', async (_req, res) => {
+  try {
+    const data = await hostNetworkMonitor.collectInterfaces();
+    res.json(await hostDnsMonitor.getDiagnostics(data.interfaces));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to read DNS diagnostics' });
+  }
+});
+
+app.post('/api/network/dns/diagnostics/run', async (req, res) => {
+  try {
+    const data = await hostNetworkMonitor.collectInterfaces();
+    const targetServer = req.body?.targetServer ? String(req.body.targetServer) : undefined;
+    const testDomain = req.body?.testDomain ? String(req.body.testDomain) : undefined;
+    const report = await hostDnsMonitor.runDiagnostics(targetServer, testDomain, data.interfaces);
+    res.json(report);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to execute DNS diagnostics' });
+  }
+});
+
+app.get('/api/network/dns/cache', async (_req, res) => {
+  try {
+    res.json(await hostDnsMonitor.getCacheInformation());
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to inspect OS DNS cache' });
+  }
+});
+
 // Desktop Experience Host API endpoints (Web / Preview mode)
 const DESKTOP_CONFIG_FILE = path.join(os.tmpdir(), 'sysmon-pro-desktop-config.json');
 
@@ -1440,6 +1606,7 @@ async function startServer() {
 }
 
 const shutdownPacketCapture = () => {
+  void hostDnsMonitor.stopMonitoring([]);
   hostPacketMonitor.stopCapture();
 };
 

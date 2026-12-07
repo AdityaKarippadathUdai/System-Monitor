@@ -1337,6 +1337,7 @@ export class HostPacketMonitor {
   private warning: string | null = null;
   private child: ChildProcessWithoutNullStreams | null = null;
   private streamBuffer = Buffer.alloc(0);
+  private dnsFrameTap: ((dlt: number, tsUs: number, payload: Buffer) => void) | null = null;
 
   // Monotonic statistics independent of buffer eviction
   private totalPackets = 0;
@@ -1350,6 +1351,10 @@ export class HostPacketMonitor {
   private otherPackets = 0;
   private protocolBreakdown: Record<string, number> = {};
   private buckets: SecondBucket[] = [];
+
+  public setDnsTap(cb: ((dlt: number, tsUs: number, payload: Buffer) => void) | null) {
+    this.dnsFrameTap = cb;
+  }
 
   private readLinuxCapEff(): bigint {
     try {
@@ -1619,6 +1624,14 @@ export class HostPacketMonitor {
           payload
         );
         this.recordStats(parsed.metadata);
+        if (
+          this.dnsFrameTap &&
+          (parsed.metadata.protocolLabel === 'DNS' ||
+            parsed.metadata.sourcePort === 53 ||
+            parsed.metadata.destinationPort === 53)
+        ) {
+          this.dnsFrameTap(dlt, tsUs, payload);
+        }
 
         const approxBytes = payload.length + 192;
         this.packets.push({

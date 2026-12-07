@@ -3,6 +3,13 @@ use crate::disk::DiskMonitor;
 use crate::gpu::GpuMonitor;
 use crate::memory::collect_memory_stats;
 use crate::models::{KillResult, NetworkInterface, ProcessInfo, SystemOverview};
+use crate::network::dns::models::{
+    DnsCacheInfo, DnsDiagnosticsReport, DnsDomainAnalytics, DnsDomainDetails, DnsExportResult,
+    DnsHistoryResponse, DnsMonitoringStatus, DnsPerformanceMetrics, DnsPrivacySettings,
+    DnsQueryFilter, DnsServerConfiguration, DnsStatistics, DnsStreamBatch, DnsTransaction,
+    DnsTransactionDetails,
+};
+use crate::network::dns::DnsMonitorManager;
 use crate::network::models::{
     ApplicationNetworkSummary, ConnectionDetails, ConnectionHistoryResponse,
     ConnectionMonitoringStatus, ConnectionStatistics, ConnectionsStreamPayload,
@@ -45,6 +52,7 @@ pub struct MonitorEngine {
     advanced_network: Mutex<AdvancedNetworkMonitor>,
     packet_capture: Mutex<PacketCaptureManager>,
     wifi: Mutex<WifiManager>,
+    dns: Mutex<DnsMonitorManager>,
     process_monitor: Mutex<ProcessMonitor>,
     static_platform: PlatformStaticInfo,
     boot_time_secs: u64,
@@ -76,6 +84,7 @@ impl MonitorEngine {
             advanced_network: Mutex::new(AdvancedNetworkMonitor::new()),
             packet_capture: Mutex::new(PacketCaptureManager::new()),
             wifi: Mutex::new(WifiManager::new()),
+            dns: Mutex::new(DnsMonitorManager::new()),
             process_monitor: Mutex::new(ProcessMonitor::new()),
             static_platform,
             boot_time_secs,
@@ -447,6 +456,9 @@ impl MonitorEngine {
         drop(adv);
         let mut wifi = self.wifi.lock().unwrap();
         wifi.history.flush_if_needed(true);
+        drop(wifi);
+        let mut dns = self.dns.lock().unwrap();
+        dns.flush_history();
     }
 
     pub fn get_packet_capture_interfaces(&self) -> Vec<PacketCaptureInterface> {
@@ -471,13 +483,43 @@ impl MonitorEngine {
         config: PacketCaptureConfig,
     ) -> Result<PacketCaptureStatus, String> {
         let ifaces = self.get_network_interfaces();
-        let mut pm = self.packet_capture.lock().unwrap();
-        pm.start_capture(config, &ifaces)
+        let status = {
+            let mut pm = self.packet_capture.lock().unwrap();
+            pm.start_capture(config, &ifaces)?
+        };
+        let tap_opt = {
+            let mut dns = self.dns.lock().unwrap();
+            if dns.is_enabled() {
+                Some(dns.attach_shared_tap())
+            } else {
+                None
+            }
+        };
+        if let Some(tap_tx) = tap_opt {
+            let mut pm = self.packet_capture.lock().unwrap();
+            pm.set_dns_tap(Some(tap_tx), vec![53]);
+        }
+        Ok(status)
     }
 
     pub fn stop_packet_capture(&self) -> PacketCaptureStatus {
-        let mut pm = self.packet_capture.lock().unwrap();
-        pm.stop_capture()
+        let status = {
+            let mut pm = self.packet_capture.lock().unwrap();
+            pm.set_dns_tap(None, vec![]);
+            pm.stop_capture()
+        };
+        let should_resume_dedicated = {
+            let dns = self.dns.lock().unwrap();
+            dns.is_enabled()
+        };
+        if should_resume_dedicated {
+            let ifaces = self.get_network_interfaces();
+            let mut dns = self.dns.lock().unwrap();
+            let active_iface = dns.get_status(&ifaces).active_interface;
+            let _ = dns.stop_monitoring(&ifaces);
+            let _ = dns.start_monitoring(active_iface, &ifaces, false);
+        }
+        status
     }
 
     pub fn pause_packet_display(&self) -> PacketCaptureStatus {
@@ -673,5 +715,150 @@ impl MonitorEngine {
             .current;
         let status = w.get_scan_status();
         Some((conn, sig, status))
+    }
+
+    // =========================================================================
+    // Phase 6: DNS Monitor Methods
+    // =========================================================================
+
+    pub fn get_dns_monitor_status(&self) -> DnsMonitoringStatus {
+        let ifaces = self.get_network_interfaces();
+        let mut dns = self.dns.lock().unwrap();
+        dns.get_status(&ifaces)
+    }
+
+    pub fn start_dns_monitoring(&self, interface_name: Option<String>) -> Result<DnsMonitoringStatus, String> {
+        let ifaces = self.get_network_interfaces();
+        let pkt_active = {
+            let pm = self.packet_capture.lock().unwrap();
+            pm.get_status().capturing
+        };
+        let (status, tap_opt) = {
+            let mut dns = self.dns.lock().unwrap();
+            dns.start_monitoring(interface_name, &ifaces, pkt_active)?
+        };
+        if let Some(tap_tx) = tap_opt {
+            let mut pm = self.packet_capture.lock().unwrap();
+            pm.set_dns_tap(Some(tap_tx), vec![53]);
+        }
+        Ok(status)
+    }
+
+    pub fn stop_dns_monitoring(&self) -> DnsMonitoringStatus {
+        {
+            let mut pm = self.packet_capture.lock().unwrap();
+            pm.set_dns_tap(None, vec![]);
+        }
+        let ifaces = self.get_network_interfaces();
+        let mut dns = self.dns.lock().unwrap();
+        dns.stop_monitoring(&ifaces)
+    }
+
+    pub fn get_dns_queries(&self, filter: Option<DnsQueryFilter>) -> Vec<DnsTransaction> {
+        let dns = self.dns.lock().unwrap();
+        dns.get_queries(&filter.unwrap_or_default())
+    }
+
+    pub fn get_dns_query_details(&self, query_id: u64) -> Option<DnsTransactionDetails> {
+        let dns = self.dns.lock().unwrap();
+        dns.get_query_details(query_id)
+    }
+
+    pub fn get_dns_servers(&self) -> DnsServerConfiguration {
+        let ifaces = self.get_network_interfaces();
+        let mut dns = self.dns.lock().unwrap();
+        dns.get_server_configuration(&ifaces)
+    }
+
+    pub fn get_dns_statistics(&self) -> DnsStatistics {
+        let ifaces = self.get_network_interfaces();
+        let mut dns = self.dns.lock().unwrap();
+        dns.get_statistics(&ifaces)
+    }
+
+    pub fn get_dns_domain_analytics(&self, window: Option<String>) -> DnsDomainAnalytics {
+        let dns = self.dns.lock().unwrap();
+        dns.get_domain_analytics(window.as_deref().unwrap_or("1h"))
+    }
+
+    pub fn get_dns_domain_details(&self, domain: String) -> DnsDomainDetails {
+        let dns = self.dns.lock().unwrap();
+        dns.get_domain_details(&domain)
+    }
+
+    pub fn get_dns_performance(
+        &self,
+        window: Option<String>,
+        dns_server: Option<String>,
+        query_type: Option<String>,
+    ) -> DnsPerformanceMetrics {
+        let dns = self.dns.lock().unwrap();
+        dns.get_performance(
+            window.as_deref().unwrap_or("15m"),
+            dns_server.as_deref(),
+            query_type.as_deref(),
+        )
+    }
+
+    pub fn get_dns_history(
+        &self,
+        period: Option<String>,
+        limit: Option<usize>,
+    ) -> DnsHistoryResponse {
+        let dns = self.dns.lock().unwrap();
+        dns.get_history(period.as_deref().unwrap_or("24h"), limit)
+    }
+
+    pub fn set_dns_retention_days(&self, days: u32) -> u32 {
+        let mut dns = self.dns.lock().unwrap();
+        dns.set_retention_days(days)
+    }
+
+    pub fn set_dns_privacy_config(
+        &self,
+        persist_history: bool,
+        retention_days: u32,
+        max_in_memory_queries: Option<usize>,
+    ) -> DnsPrivacySettings {
+        let mut dns = self.dns.lock().unwrap();
+        dns.set_privacy_config(persist_history, retention_days, max_in_memory_queries)
+    }
+
+    pub fn clear_dns_history(&self) -> DnsHistoryResponse {
+        let mut dns = self.dns.lock().unwrap();
+        dns.clear_history();
+        dns.get_history("24h", Some(500))
+    }
+
+    pub fn export_dns_history(&self, file_path: String, format: String) -> DnsExportResult {
+        let dns = self.dns.lock().unwrap();
+        dns.export_history(&file_path, &format)
+    }
+
+    pub fn get_dns_diagnostics(&self) -> DnsDiagnosticsReport {
+        let ifaces = self.get_network_interfaces();
+        let mut dns = self.dns.lock().unwrap();
+        dns.get_diagnostics(&ifaces)
+    }
+
+    pub fn run_dns_diagnostic(
+        &self,
+        target_server: Option<String>,
+        test_domain: Option<String>,
+    ) -> Result<DnsDiagnosticsReport, String> {
+        let ifaces = self.get_network_interfaces();
+        let mut dns = self.dns.lock().unwrap();
+        dns.run_diagnostics(target_server.as_deref(), test_domain.as_deref(), &ifaces)
+    }
+
+    pub fn get_dns_cache_information(&self) -> DnsCacheInfo {
+        let mut dns = self.dns.lock().unwrap();
+        dns.get_cache_information()
+    }
+
+    pub fn drain_dns_tick(&self) -> (Option<DnsStreamBatch>, Option<String>) {
+        let ifaces = self.get_network_interfaces();
+        let mut dns = self.dns.lock().unwrap();
+        dns.poll_and_drain(&ifaces)
     }
 }

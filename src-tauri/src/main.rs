@@ -34,6 +34,11 @@ use network::packet_monitor::models::{
     PacketCaptureConfig, PacketCaptureInterface, PacketCapturePermissions, PacketCaptureStatus,
     PacketDetails, PacketExportResult, PacketFilter, PacketMetadata, PacketStatistics,
 };
+use network::dns::models::{
+    DnsCacheInfo, DnsDiagnosticsReport, DnsDomainAnalytics, DnsDomainDetails, DnsExportResult,
+    DnsHistoryResponse, DnsMonitoringStatus, DnsPerformanceMetrics, DnsPrivacySettings,
+    DnsQueryFilter, DnsServerConfiguration, DnsStatistics, DnsTransaction, DnsTransactionDetails,
+};
 use network::wifi::models::{
     WifiAccessPointDetails, WifiBandStatistics, WifiCapabilities, WifiChannelAnalysis,
     WifiConnection, WifiHistoryResponse, WifiInterface, WifiNetwork, WifiScanResult, WifiScanStatus,
@@ -685,6 +690,208 @@ fn get_wifi_security_guide(state: State<'_, AppState>) -> Vec<WifiSecurityGuideI
 }
 
 #[tauri::command]
+async fn get_dns_monitor_status(
+    state: State<'_, AppState>,
+) -> Result<DnsMonitoringStatus, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_dns_monitor_status())
+        .await
+        .map_err(|e| format!("Failed to get DNS monitor status: {}", e))
+}
+
+#[tauri::command]
+async fn start_dns_monitoring(
+    app: AppHandle,
+    interface_name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DnsMonitoringStatus, String> {
+    let engine = state.engine.clone();
+    let res = tokio::task::spawn_blocking(move || engine.start_dns_monitoring(interface_name))
+        .await
+        .map_err(|e| format!("Failed to start DNS monitoring: {}", e))?;
+    match res {
+        Ok(status) => {
+            let _ = app.emit("dns_monitor_status", &status);
+            Ok(status)
+        }
+        Err(err) => {
+            let _ = app.emit("dns_monitor_error", &err);
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+async fn stop_dns_monitoring(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DnsMonitoringStatus, String> {
+    let engine = state.engine.clone();
+    let status = tokio::task::spawn_blocking(move || engine.stop_dns_monitoring())
+        .await
+        .map_err(|e| format!("Failed to stop DNS monitoring: {}", e))?;
+    let _ = app.emit("dns_monitor_status", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+async fn get_dns_queries(
+    filter: Option<DnsQueryFilter>,
+    state: State<'_, AppState>,
+) -> Result<Vec<DnsTransaction>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_dns_queries(filter))
+        .await
+        .map_err(|e| format!("Failed to query DNS transactions: {}", e))
+}
+
+#[tauri::command]
+async fn get_dns_query_details(
+    query_id: u64,
+    state: State<'_, AppState>,
+) -> Result<Option<DnsTransactionDetails>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_dns_query_details(query_id))
+        .await
+        .map_err(|e| format!("Failed to load DNS query details: {}", e))
+}
+
+#[tauri::command]
+async fn get_dns_servers(
+    state: State<'_, AppState>,
+) -> Result<DnsServerConfiguration, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_dns_servers())
+        .await
+        .map_err(|e| format!("Failed to discover DNS servers: {}", e))
+}
+
+#[tauri::command]
+async fn get_dns_statistics(state: State<'_, AppState>) -> Result<DnsStatistics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_dns_statistics())
+        .await
+        .map_err(|e| format!("Failed to compute DNS statistics: {}", e))
+}
+
+#[tauri::command]
+async fn get_dns_domain_analytics(
+    window: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DnsDomainAnalytics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_dns_domain_analytics(window))
+        .await
+        .map_err(|e| format!("Failed to compute DNS domain analytics: {}", e))
+}
+
+#[tauri::command]
+async fn get_dns_domain_details(
+    domain: String,
+    state: State<'_, AppState>,
+) -> Result<DnsDomainDetails, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_dns_domain_details(domain))
+        .await
+        .map_err(|e| format!("Failed to load DNS domain details: {}", e))
+}
+
+#[tauri::command]
+async fn get_dns_performance(
+    window: Option<String>,
+    dns_server: Option<String>,
+    query_type: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DnsPerformanceMetrics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_dns_performance(window, dns_server, query_type))
+        .await
+        .map_err(|e| format!("Failed to compute DNS performance metrics: {}", e))
+}
+
+#[tauri::command]
+async fn get_dns_history(
+    period: Option<String>,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<DnsHistoryResponse, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_dns_history(period, limit))
+        .await
+        .map_err(|e| format!("Failed to load DNS history: {}", e))
+}
+
+#[tauri::command]
+fn set_dns_retention_days(days: u32, state: State<'_, AppState>) -> u32 {
+    state.engine.set_dns_retention_days(days)
+}
+
+#[tauri::command]
+fn set_dns_privacy_config(
+    persist_history: bool,
+    retention_days: u32,
+    max_in_memory_queries: Option<usize>,
+    state: State<'_, AppState>,
+) -> DnsPrivacySettings {
+    state
+        .engine
+        .set_dns_privacy_config(persist_history, retention_days, max_in_memory_queries)
+}
+
+#[tauri::command]
+fn clear_dns_history(state: State<'_, AppState>) -> DnsHistoryResponse {
+    state.engine.clear_dns_history()
+}
+
+#[tauri::command]
+async fn export_dns_history(
+    file_path: String,
+    format: String,
+    state: State<'_, AppState>,
+) -> Result<DnsExportResult, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.export_history(file_path, format))
+        .await
+        .map_err(|e| format!("Failed to export DNS history: {}", e))
+}
+
+#[tauri::command]
+async fn get_dns_diagnostics(
+    state: State<'_, AppState>,
+) -> Result<DnsDiagnosticsReport, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_dns_diagnostics())
+        .await
+        .map_err(|e| format!("Failed to load DNS diagnostics: {}", e))
+}
+
+#[tauri::command]
+async fn run_dns_diagnostic(
+    app: AppHandle,
+    target_server: Option<String>,
+    test_domain: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DnsDiagnosticsReport, String> {
+    let _ = app.emit("dns_diagnostic_progress", "Running on-demand DNS probes...");
+    let engine = state.engine.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        engine.run_dns_diagnostic(target_server, test_domain)
+    })
+    .await
+    .map_err(|e| format!("Failed to run DNS diagnostics: {}", e))??;
+    let _ = app.emit("dns_diagnostic_completed", &report);
+    Ok(report)
+}
+
+#[tauri::command]
+async fn get_dns_cache_information(state: State<'_, AppState>) -> Result<DnsCacheInfo, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_dns_cache_information())
+        .await
+        .map_err(|e| format!("Failed to inspect OS DNS cache: {}", e))
+}
+
+#[tauri::command]
 async fn get_desktop_state(state: State<'_, AppState>) -> Result<DesktopTelemetryPayload, String> {
     let engine = state.engine.clone();
     let desktop = state.desktop.clone();
@@ -1305,6 +1512,44 @@ fn main() {
                         }
                     }
                 });
+
+                // Dedicated opt-in DNS Monitor batched stream dispatcher (inactive unless explicitly enabled by user)
+                let dns_app_handle = app.handle().clone();
+                let dns_engine = engine.clone();
+                let dns_shutdown = shutdown.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut stats_tick = 0u64;
+                    while !dns_shutdown.load(Ordering::Relaxed) {
+                        tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
+                        if dns_shutdown.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        stats_tick += 1;
+                        let engine_ref = dns_engine.clone();
+                        if let Ok((batch_opt, err_opt)) =
+                            tokio::task::spawn_blocking(move || engine_ref.drain_dns_tick()).await
+                        {
+                            if let Some(err) = err_opt {
+                                let _ = dns_app_handle.emit("dns_monitor_error", &err);
+                            }
+                            if let Some(batch) = batch_opt {
+                                let _ = dns_app_handle.emit("dns_query_stream", &batch);
+                                let _ = dns_app_handle.emit("dns_statistics_stream", &batch.statistics);
+                                let _ = dns_app_handle.emit("dns_monitor_status", &batch.status);
+                                if stats_tick % 4 == 0 {
+                                    let perf_engine = dns_engine.clone();
+                                    if let Ok(perf) = tokio::task::spawn_blocking(move || {
+                                        perf_engine.get_dns_performance(Some("15m".to_string()), None, None)
+                                    })
+                                    .await
+                                    {
+                                        let _ = dns_app_handle.emit("dns_performance_stream", &perf);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
             }
 
             Ok(())
@@ -1369,6 +1614,24 @@ fn main() {
             set_wifi_retention_days,
             clear_wifi_history,
             get_wifi_security_guide,
+            get_dns_monitor_status,
+            start_dns_monitoring,
+            stop_dns_monitoring,
+            get_dns_queries,
+            get_dns_query_details,
+            get_dns_servers,
+            get_dns_statistics,
+            get_dns_domain_analytics,
+            get_dns_domain_details,
+            get_dns_performance,
+            get_dns_history,
+            set_dns_retention_days,
+            set_dns_privacy_config,
+            clear_dns_history,
+            export_dns_history,
+            get_dns_diagnostics,
+            run_dns_diagnostic,
+            get_dns_cache_information,
             get_desktop_state,
             get_desktop_config,
             update_desktop_config,
@@ -1403,6 +1666,7 @@ fn main() {
                 state.force_quit.store(true, Ordering::SeqCst);
                 state.shutdown.store(true, Ordering::SeqCst);
                 state.shortcuts.shutdown();
+                let _ = state.engine.stop_dns_monitoring();
                 let _ = state.engine.stop_packet_capture();
                 state.engine.flush_network_history();
             }
@@ -1412,6 +1676,7 @@ fn main() {
                 state.force_quit.store(true, Ordering::SeqCst);
                 state.shutdown.store(true, Ordering::SeqCst);
                 state.shortcuts.shutdown();
+                let _ = state.engine.stop_dns_monitoring();
                 let _ = state.engine.stop_packet_capture();
                 state.engine.flush_network_history();
                 desktop::windows::close_all_auxiliary_windows(app_handle);

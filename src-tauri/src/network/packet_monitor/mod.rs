@@ -9,7 +9,7 @@ pub mod statistics;
 use crate::models::NetworkInterface;
 use capture::{
     discover_capture_devices, resolve_backend_device_name, run_capture_session, CaptureSessionParams,
-    CaptureWorkerMessage,
+    CaptureWorkerMessage, RawCapturedFrame,
 };
 use export::export_packets_to_file;
 use filters::{matches_display_filter, validate_bpf_expression, BpfValidationResult};
@@ -24,7 +24,7 @@ use permissions::inspect_packet_capture_permissions;
 use statistics::PacketStatisticsTracker;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -55,6 +55,8 @@ pub struct PacketCaptureManager {
     rx: Option<Receiver<CaptureWorkerMessage>>,
     cumulative_backend_drop_offset: u64,
     last_raw_backend_drop: Option<u64>,
+    tap_tx: Option<SyncSender<RawCapturedFrame>>,
+    tap_ports: Vec<u16>,
 }
 
 impl PacketCaptureManager {
@@ -84,7 +86,14 @@ impl PacketCaptureManager {
             rx: None,
             cumulative_backend_drop_offset: 0,
             last_raw_backend_drop: None,
+            tap_tx: None,
+            tap_ports: vec![53],
         }
+    }
+
+    pub fn set_dns_tap(&mut self, tap_tx: Option<SyncSender<RawCapturedFrame>>, ports: Vec<u16>) {
+        self.tap_tx = tap_tx;
+        self.tap_ports = if ports.is_empty() { vec![53] } else { ports };
     }
 
     pub fn get_permissions(&mut self) -> PacketCapturePermissions {
@@ -378,6 +387,34 @@ impl PacketCaptureManager {
                             && matches_display_filter(&parsed.metadata, &self.display_filter)
                         {
                             new_meta.push(parsed.metadata.clone());
+                        }
+
+                        if let Some(ref tap) = self.tap_tx {
+                            let is_dns_cand = parsed.metadata.protocol_label == "DNS"
+                                || parsed
+                                    .metadata
+                                    .source_port
+                                    .map(|p| self.tap_ports.contains(&p))
+                                    .unwrap_or(false)
+                                || parsed
+                                    .metadata
+                                    .destination_port
+                                    .map(|p| self.tap_ports.contains(&p))
+                                    .unwrap_or(false);
+                            if is_dns_cand {
+                                let cloned = RawCapturedFrame {
+                                    timestamp_us: frame.timestamp_us,
+                                    original_length: frame.original_length,
+                                    dlt: frame.dlt,
+                                    direction: frame.direction,
+                                    data: frame.data.clone(),
+                                };
+                                if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) =
+                                    tap.try_send(cloned)
+                                {
+                                    self.tap_tx = None;
+                                }
+                            }
                         }
 
                         let approx_bytes =

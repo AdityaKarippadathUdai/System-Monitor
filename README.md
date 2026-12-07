@@ -55,7 +55,7 @@ SysMon Pro organizes live system telemetry into eight dedicated views backed by 
 | **Memory** | Physical RAM breakdown (Total, Used, Available, Free, Cached, Buffers), Swap / Windows Page File usage, total Virtual / Commit memory utilization, and hardware DIMM type/speed when exposed by the OS. |
 | **GPU** | Multi-GPU detection prioritizing discrete GPUs (`dGPU`) while keeping integrated graphics (`iGPU`) selectable. Tracks GPU utilization, dedicated VRAM usage/budget, temperature, board power draw vs. power limit, core/memory clocks, fan speed, PCI bus ID / LUID, driver version, and compute API (`CUDA` / `DirectX 12 / DXGI` / `OpenGL / Vulkan`). |
 | **Disk** | Enumerates mounted filesystems/drive letters, flags the OS system partition (`/` on Linux, `SystemDrive` on Windows), classifies SSD/NVMe vs. HDD vs. Removable storage, and tracks live read/write throughput (bytes/sec), IOPS, and Linux NVMe `hwmon` temperatures. |
-| **Network** | Unified multi-tab Network Diagnostics center: **Overview** (interfaces, bandwidth charts, ping target monitor), **Applications** (per-process network attribution & alerts), **Connections** (live OS sockets, lifecycle events, listening ports), **Packet Monitor** (live packet capture, L2–L7 decoding, display vs BPF capture filters, interactive hex viewer, `.pcap`/`.pcapng` export), and **Wi-Fi Analyzer** (active link diagnostics, real OS nearby AP scanner, live signal RSSI/% charts, 2.4/5/6 GHz channel & band analysis, local OUI vendor lookup, and local AP history). |
+| **Network** | Unified multi-tab Network Diagnostics center: **Overview** (interfaces, bandwidth charts, ping target monitor), **Applications** (per-process network attribution & alerts), **Connections** (live OS sockets, lifecycle events, listening ports), **Packet Monitor** (live packet capture, L2–L7 decoding, display vs BPF capture filters, interactive hex viewer, `.pcap`/`.pcapng` export), **Wi-Fi Analyzer** (active link diagnostics, real OS nearby AP scanner, live signal RSSI/% charts, 2.4/5/6 GHz channel & band analysis, local OUI vendor lookup, and local AP history), and **DNS Monitor** (opt-in live wire DNS inspection, RFC 1035/EDNS0 record decoding, query-response latency correlation, OS resolver & cache discovery, passive & single-shot diagnostics, and local-only history/CSV/JSON export). |
 | **Settings** | Controls polling intervals (`250ms` Turbo 4 Hz, `500ms`, `1000ms`, `1500ms`, `2000ms`, `5000ms`), chart timeframe (`30s`, `60s`, `120s`), temperature unit (`°C` / `°F`), CPU/GPU temperature badge toggles, compact process table toggle, live IPC latency/throughput diagnostics + 25-sample IPC speed benchmark, static hardware inspection, and **JSON telemetry snapshot export**. |
 
 Additional global controls include **Pause / Resume** telemetry freezing in the header, persistent settings in `localStorage` (`sysmon_settings`), and desktop system tray integration.
@@ -136,6 +136,25 @@ The **Wi-Fi Analyzer** tab inside **Network** (`Network -> Wi-Fi Analyzer`) deli
 
 ---
 
+## DNS Monitor (Phase 6)
+
+The **DNS Monitor** tab inside **Network** (`Network -> DNS Monitor`) provides opt-in wire DNS query inspection, OS resolver configuration & cache discovery, latency percentiles, domain analytics, and user-triggered diagnostics while enforcing strict privacy and telemetry honesty.
+
+### Packet Capture Reuse & RFC 1035 Correlation
+- **Zero Duplicate Capture Socket**: When Phase 4 Packet Monitor capture is already running, DNS Monitor taps the live captured frames (`set_dns_tap` / `setDnsTap`) instead of opening a second raw socket. When Packet Monitor is stopped, starting DNS Monitoring opens capture via the existing Phase 4 capture backends (`libpcap` / `AF_PACKET` on Linux; `Npcap` on Windows).
+- **Wire Parsing & Correlation**: Decodes Ethernet/VLAN/Linux SLL/Loopback/Raw IPv4/IPv6 + UDP/TCP 2-byte length-prefixed DNS frames using bounds-checked RFC 1035 + EDNS0 parsing (`A`, `AAAA`, `CNAME`, `MX`, `TXT`, `NS`, `PTR`, `SOA`, `SRV`, `CAA`, `HTTPS`, `SVCB`, `OPT`, and compression pointer loop limits). Matches queries and responses across any port using `(clientIp, clientPort, serverIp, serverPort, transport, transactionId, normalizedQname)`, tracks retransmissions, sweeps pending transactions after `5000ms`, and computes RTT exclusively from monotonic `Instant` clocks (`hrtime.bigint()` in Express host mode).
+- **Linux & Windows OS Resolver / Cache Discovery**:
+  - **Linux**: Inspects `resolvectl status`, `resolvectl statistics` (via safe argument arrays — no shell interpolation), and `/etc/resolv.conf`, classifying local stubs (`127.0.0.53`, `127.0.0.1`, `::1`), upstream resolvers, VPN interfaces, DoT modes, and `systemd-resolved` cache hits/misses/size when exposed.
+  - **Windows**: Reuses `GetAdaptersAddresses` (`DnsServerAddress` list) + Windows Registry (`SearchList`, `DohWellKnownServers`) and dynamically queries `dnsapi.dll` `DnsGetCacheDataTable` when available (`LoadLibraryW`, without altering `Cargo.toml` dependencies).
+
+### Privacy, Encrypted DNS & Limitations
+- **Opt-In Disabled by Default**: Both live DNS monitoring (`monitoringEnabled: false`) and persistent disk history (`persistHistory: false`) are disabled on launch. No external endpoints are ever contacted automatically.
+- **Local-Only Storage & Safe Export**: When persistence is opted into, bounded history is saved strictly locally (`~/.local/share/sysmon-pro/dns_history.json` on Linux, `%APPDATA%\sysmon-pro\dns_history.json` on Windows, `1–30` days retention). CSV exports escape formula prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`), and export file paths reject `..` traversal or null bytes.
+- **Encrypted DNS (`DoH` / `DoT` / `DoQ`) & Tunnel Notice**: Wire capture sees cleartext UDP/TCP DNS only. Queries sent over DNS-over-HTTPS (`DoH`), DNS-over-TLS (`DoT`), DNS-over-QUIC (`DoQ`), or encrypted VPN tunnels bypass cleartext inspection; when browsers use built-in DoH or systemd uses local stub/DoT, the UI highlights this transparently.
+- **No Unsolicited Probes / No Misleading Diagnostics**: Active UDP/TCP/AAAA/NXDOMAIN diagnostic tests run strictly on explicit user clicks. Missing OS cache APIs are reported explicitly as unsupported rather than returning fabricated hit rates, timeouts are never labeled authoritative DNS server failures, and high query frequency or `NXDOMAIN` is never labeled malicious automatically.
+
+---
+
 ## Tech Stack
 
 | Layer | Technologies |
@@ -193,6 +212,8 @@ Registered in `src-tauri/src/main.rs`:
 | `packet_stream` / `packet_capture_status` / `packet_statistics_stream` / `packet_capture_error` / `packet_export_progress` | Events | `PacketStreamBatch`, `PacketCaptureStatus`, `PacketStatistics`, `PacketExportProgress` | Real-time batched packet streaming (`250ms`), capture state notifications, throughput metrics, and export progress. |
 | `get_wifi_*` / `scan_wifi_networks` / `stop_wifi_scan` / `set_wifi_*` / `clear_wifi_history` | Commands | `interfaceName`, `forceRescan`, `enabled`, `intervalSecs`, `period`, `retentionDays` | Phase 5 Wi-Fi Analyzer capabilities, passive connection state, manual/opt-in scans, channel/band analysis, OUI details, and local observation history. |
 | `wifi_connection_stream` / `wifi_signal_stream` / `wifi_scan_started` / `wifi_scan_completed` / `wifi_scan_error` / `wifi_networks_updated` | Events | `WifiConnection`, `WifiSignalMeasurement`, `WifiScanStatus`, `WifiScanResult`, `WifiScanError` | Passive Wi-Fi link & signal streaming (active only while viewing Wi-Fi Analyzer) and scan lifecycle notifications. |
+| `start_dns_monitoring` / `stop_dns_monitoring` / `get_dns_*` / `run_dns_diagnostic` / `set_dns_*` / `export_dns_history` / `clear_dns_history` | Commands | `interfaceName`, `DnsQueryFilter`, `queryId`, `window`, `targetServer`, `testDomain`, `persistHistory`, `retentionDays`, `format`, `filePath` | Phase 6 DNS Monitor opt-in capture control, live/filtered transactions, RFC 1035 details, OS resolver & cache inspection, performance metrics, domain analytics, single-shot diagnostics, and local CSV/JSON export. |
+| `dns_query_stream` / `dns_statistics_stream` / `dns_performance_stream` / `dns_monitor_status` / `dns_monitor_error` / `dns_diagnostic_*` | Events | `DnsStreamBatch`, `DnsStatistics`, `DnsPerformanceMetrics`, `DnsMonitoringStatus`, `DnsDiagnosticsReport` | Batched live DNS query telemetry (`300ms`), resolver statistics, latency updates, and diagnostic completion events. |
 
 ### Express HTTP REST Endpoints (Web Mode)
 Served on `http://0.0.0.0:3000` by `server.ts`:
@@ -206,6 +227,7 @@ Served on `http://0.0.0.0:3000` by `server.ts`:
 | `POST /api/system/kill` | `{ "pid": 1234 }` | `{ success: boolean, message: string }` (`400`/`403`/`500` on invalid, protected, or unauthorized PIDs) |
 | `GET/POST /api/network/packets/*` | `start`, `stop`, `pause`, `resume`, `clear`, `interfaces`, `permissions`, `status`, `statistics`, `filter/display`, `filter/capture`, `export`, `:id` | Phase 4 Live Packet Monitor API backed by Linux `AF_PACKET` host worker and `.pcap`/`.pcapng` binary export. |
 | `GET/POST/DELETE /api/network/wifi/*` | `capabilities`, `interfaces`, `connection`, `scan`, `scan/stop`, `scan/status`, `scan/auto`, `networks`, `networks/:id`, `signal-history`, `channels`, `bands`, `history`, `history/retention`, `security/guide` | Phase 5 Wi-Fi Analyzer API powered by host `HostWifiMonitor` (`server-wifi.ts`). |
+| `GET/POST/DELETE /api/network/dns/*` | `status`, `start`, `stop`, `queries`, `queries/:id`, `servers`, `statistics`, `analytics/domains`, `analytics/domain`, `performance`, `history`, `privacy`, `export`, `diagnostics`, `diagnostics/run`, `cache` | Phase 6 DNS Monitor API powered by host `HostDnsMonitor` (`server-dns.ts`). |
 
 ### Unified Telemetry Data Contracts
 - **`SystemOverview`** (`src/types/system.ts` ↔ `src-tauri/src/models.rs`):
@@ -553,7 +575,7 @@ Three independent workflows build artifacts on pushes to `main`/`master`, pull r
 │   │   ├── disk/                       # mod.rs (/proc/diskstats & Windows PDH \LogicalDisk(*))
 │   │   ├── gpu/                        # mod.rs, detection.rs, nvidia.rs (NVML/nvidia-smi), amd.rs, intel.rs
 │   │   ├── memory/                     # mod.rs (/proc/meminfo & GlobalMemoryStatusEx + PDH)
-│   │   ├── network/                    # Overview, applications, connections, packets, and wifi/ (Phase 5 Wi-Fi Analyzer)
+│   │   ├── network/                    # Overview, applications, connections, packets, wifi/, and dns/ (Phase 6 DNS Monitor)
 │   │   ├── platform/                   # mod.rs, linux.rs, windows.rs (OS detection, DMI/Registry, thread counts)
 │   │   ├── processes/                  # mod.rs (process inspection & guarded SIGTERM / WM_CLOSE + TerminateProcess)
 │   │   ├── models.rs                   # Unified Serde camelCase telemetry structs
@@ -562,6 +584,7 @@ Three independent workflows build artifacts on pushes to `main`/`master`, pull r
 │   ├── Cargo.toml                      # Rust dependencies & Windows 0.52 Win32/PDH/DXGI features
 │   ├── tauri.conf.json                 # Primary Tauri v2 + Windows NSIS/WiX bundle config
 │   └── tauri.linux.conf.json           # Linux .deb / .AppImage bundle override
+├── server-dns.ts                       # Express Phase 6 DNS Monitor parser, correlator, OS discovery & diagnostics
 ├── server-wifi.ts                      # Express Phase 5 Wi-Fi Analyzer host collector & parsers
 ├── server.ts                           # Express + Vite/static production server (port 3000)
 ├── package.json                        # Scripts & frontend/Node dependencies

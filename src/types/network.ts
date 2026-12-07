@@ -114,6 +114,45 @@ export type {
   WifiSignalUnitMode,
 } from './wifi';
 
+export type {
+  DnsObservationSource,
+  DnsMonitoringState,
+  DnsTransport,
+  DnsTransactionStatus,
+  DnsServerRole,
+  DnsDiagnosticStatus,
+  DnsTimeWindow,
+  DnsSortField,
+  DnsQuestionRecord,
+  DnsResourceRecord,
+  DnsMessageSummary,
+  DnsTransaction,
+  DnsTransactionDetails,
+  DnsServer,
+  DnsServerConfiguration,
+  DnsRcodeCount,
+  DnsTypeCount,
+  DnsTransportCount,
+  DnsStatistics,
+  DnsServerLatency,
+  DnsResponseTimePoint,
+  DnsPerformanceMetrics,
+  DnsDomainCount,
+  DnsTldCount,
+  DnsDomainAnalytics,
+  DnsDomainDetails,
+  DnsDiagnosticItem,
+  DnsDiagnosticsReport,
+  DnsCacheEntry,
+  DnsCacheInfo,
+  DnsPrivacySettings,
+  DnsMonitoringStatus,
+  DnsQueryFilter,
+  DnsHistoryResponse,
+  DnsExportResult,
+  DnsStreamBatch,
+} from './dns';
+
 export type NetworkInterfaceType = 'wifi' | 'ethernet' | 'vpn' | 'virtual' | 'loopback';
 
 export interface NetworkInterface {

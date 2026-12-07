@@ -13,12 +13,14 @@ import {
   Cable,
   Radio,
   Wifi,
+  Globe,
 } from 'lucide-react';
 import { useNetworkStore } from '../stores/network-store';
 import { useApplicationNetworkStore } from '../stores/application-network-store';
 import { useConnectionStore } from '../stores/connection-store';
 import { usePacketStore } from '../stores/packet-store';
 import { useWifiStore } from '../stores/wifi-store';
+import { useDnsStore } from '../stores/dns-store';
 import { systemMonitorService } from '../services/systemMonitor';
 import { NetworkOverviewCards } from '../components/network/NetworkOverviewCards';
 import { NetworkTrafficChart } from '../components/network/NetworkTrafficChart';
@@ -33,6 +35,7 @@ import { ApplicationDetails } from '../components/network/applications/Applicati
 import { NetworkConnections } from '../components/network/connections/NetworkConnections';
 import { PacketMonitorPage } from '../components/network/packets/PacketMonitorPage';
 import { WifiAnalyzerPage } from '../components/network/wifi/WifiAnalyzerPage';
+import { DnsMonitorPage } from '../components/network/dns/DnsMonitorPage';
 
 const INTERVAL_OPTIONS = [
   { label: '500 ms', value: 500 },
@@ -130,6 +133,19 @@ export const NetworkPage: React.FC = () => {
     applyNetworksUpdated: applyWifiNetworksUpdated,
     scanNow: triggerWifiScanNow,
   } = useWifiStore();
+
+  const {
+    status: dnsStatus,
+    statistics: dnsStatistics,
+    initialize: initializeDns,
+    refreshPassiveData: refreshDnsPassive,
+    applyStreamBatch: applyDnsStreamBatch,
+    applyStatusUpdate: applyDnsStatusUpdate,
+    applyStatisticsUpdate: applyDnsStatisticsUpdate,
+    applyPerformanceUpdate: applyDnsPerformanceUpdate,
+    applyDiagnosticReport: applyDnsDiagnosticReport,
+    setError: setDnsError,
+  } = useDnsStore();
 
   useEffect(() => {
     let unlistenNet: (() => void) | null = null;
@@ -383,6 +399,83 @@ export const NetworkPage: React.FC = () => {
     triggerWifiScanNow,
   ]);
 
+  // Phase 6: DNS Monitor Tauri event streaming / Express polling when viewing DNS tab or opt-in monitoring is active
+  useEffect(() => {
+    const dnsEnabled = Boolean(dnsStatus?.enabled);
+    if (activeTab !== 'dns' && !dnsEnabled) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenStream: (() => void) | null = null;
+    let unlistenStats: (() => void) | null = null;
+    let unlistenPerf: (() => void) | null = null;
+    let unlistenStatus: (() => void) | null = null;
+    let unlistenErr: (() => void) | null = null;
+    let unlistenDiag: (() => void) | null = null;
+    let dnsPollTimer: number | null = null;
+
+    const attachDns = async () => {
+      if (!useDnsStore.getState().status) {
+        await initializeDns();
+      } else {
+        await refreshDnsPassive();
+      }
+      if (cancelled) return;
+
+      if (systemMonitorService.isTauriAvailable()) {
+        unlistenStream = await systemMonitorService.subscribeToDnsQueryStream((batch) => {
+          if (!cancelled) applyDnsStreamBatch(batch);
+        });
+        unlistenStats = await systemMonitorService.subscribeToDnsStatisticsStream((stats) => {
+          if (!cancelled) applyDnsStatisticsUpdate(stats);
+        });
+        unlistenPerf = await systemMonitorService.subscribeToDnsPerformanceStream((perf) => {
+          if (!cancelled) applyDnsPerformanceUpdate(perf);
+        });
+        unlistenStatus = await systemMonitorService.subscribeToDnsMonitorStatus((st) => {
+          if (!cancelled) applyDnsStatusUpdate(st);
+        });
+        unlistenErr = await systemMonitorService.subscribeToDnsMonitorError((msg) => {
+          if (!cancelled) setDnsError(msg);
+        });
+        unlistenDiag = await systemMonitorService.subscribeToDnsDiagnosticCompleted((rep) => {
+          if (!cancelled) applyDnsDiagnosticReport(rep);
+        });
+      } else {
+        dnsPollTimer = window.setInterval(() => {
+          if (!cancelled && (useDnsStore.getState().status?.enabled || activeTab === 'dns')) {
+            void refreshDnsPassive();
+          }
+        }, dnsEnabled ? 1000 : 3000);
+      }
+    };
+
+    void attachDns();
+
+    return () => {
+      cancelled = true;
+      if (unlistenStream) unlistenStream();
+      if (unlistenStats) unlistenStats();
+      if (unlistenPerf) unlistenPerf();
+      if (unlistenStatus) unlistenStatus();
+      if (unlistenErr) unlistenErr();
+      if (unlistenDiag) unlistenDiag();
+      if (dnsPollTimer !== null) window.clearInterval(dnsPollTimer);
+    };
+  }, [
+    activeTab,
+    dnsStatus?.enabled,
+    initializeDns,
+    refreshDnsPassive,
+    applyDnsStreamBatch,
+    applyDnsStatusUpdate,
+    applyDnsStatisticsUpdate,
+    applyDnsPerformanceUpdate,
+    applyDnsDiagnosticReport,
+    setDnsError,
+  ]);
+
   const lastUpdatedText = lastUpdated
     ? new Date(lastUpdated).toLocaleTimeString([], {
         hour12: false,
@@ -517,6 +610,28 @@ export const NetworkPage: React.FC = () => {
                   {wifiNetworks.length > 0 ? ` (${wifiNetworks.length})` : ''}
                 </span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('dns');
+                  if (selectedPid !== null) void selectApplication(null);
+                  if (inspectedInterfaceName !== null) void inspectInterface(null);
+                  if (selectedConnectionId !== null) void selectConnection(null);
+                }}
+                className={`px-2.5 py-1 text-[11px] font-mono-num rounded inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'dns'
+                    ? 'bg-[#162230] text-cyan-300 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Globe className="w-3 h-3" />
+                <span>
+                  DNS Monitor
+                  {dnsStatistics && dnsStatistics.totalQueriesObserved > 0
+                    ? ` (${dnsStatistics.totalQueriesObserved})`
+                    : ''}
+                </span>
+              </button>
             </div>
 
           {/* Interface Quick Selector */}
@@ -613,6 +728,9 @@ export const NetworkPage: React.FC = () => {
               if (activeTab === 'wifi') {
                 void refreshWifiPassive();
               }
+              if (activeTab === 'dns') {
+                void refreshDnsPassive();
+              }
             }}
             className="px-2.5 py-1.5 rounded bg-[#101720] hover:bg-[#16202C] border border-[#1A2633] text-xs font-mono-num text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
@@ -697,6 +815,9 @@ export const NetworkPage: React.FC = () => {
       ) : activeTab === 'wifi' ? (
         /* Phase 5: Dedicated Wi-Fi Analyzer Tab */
         <WifiAnalyzerPage />
+      ) : activeTab === 'dns' ? (
+        /* Phase 6: Dedicated DNS Monitor Tab */
+        <DnsMonitorPage />
       ) : (
         overview && (
           <>

@@ -57,6 +57,21 @@ import {
   WifiBandStatistics,
   WifiHistoryResponse,
   WifiSecurityGuideItem,
+  DnsMonitoringStatus,
+  DnsTransaction,
+  DnsTransactionDetails,
+  DnsQueryFilter,
+  DnsServerConfiguration,
+  DnsStatistics,
+  DnsDomainAnalytics,
+  DnsDomainDetails,
+  DnsPerformanceMetrics,
+  DnsHistoryResponse,
+  DnsPrivacySettings,
+  DnsExportResult,
+  DnsDiagnosticsReport,
+  DnsCacheInfo,
+  DnsStreamBatch,
   SystemInfo,
   SystemOverview,
   PingResult,
@@ -194,6 +209,36 @@ export interface ISystemMonitorService {
   setWifiRetentionDays(days: number): Promise<number>;
   clearWifiHistory(): Promise<WifiHistoryResponse>;
   getWifiSecurityGuide(): Promise<WifiSecurityGuideItem[]>;
+
+  // Phase 6 DNS Monitor APIs
+  subscribeToDnsQueryStream(handler: (batch: DnsStreamBatch) => void): Promise<UnlistenFn>;
+  subscribeToDnsStatisticsStream(handler: (stats: DnsStatistics) => void): Promise<UnlistenFn>;
+  subscribeToDnsPerformanceStream(handler: (perf: DnsPerformanceMetrics) => void): Promise<UnlistenFn>;
+  subscribeToDnsMonitorStatus(handler: (status: DnsMonitoringStatus) => void): Promise<UnlistenFn>;
+  subscribeToDnsMonitorError(handler: (err: string) => void): Promise<UnlistenFn>;
+  subscribeToDnsDiagnosticCompleted(handler: (report: DnsDiagnosticsReport) => void): Promise<UnlistenFn>;
+  getDnsMonitorStatus(): Promise<DnsMonitoringStatus>;
+  startDnsMonitoring(interfaceName?: string | null): Promise<DnsMonitoringStatus>;
+  stopDnsMonitoring(): Promise<DnsMonitoringStatus>;
+  getDnsQueries(filter?: DnsQueryFilter): Promise<DnsTransaction[]>;
+  getDnsQueryDetails(queryId: number): Promise<DnsTransactionDetails | null>;
+  getDnsServers(): Promise<DnsServerConfiguration>;
+  getDnsStatistics(): Promise<DnsStatistics>;
+  getDnsDomainAnalytics(window?: string): Promise<DnsDomainAnalytics>;
+  getDnsDomainDetails(domain: string): Promise<DnsDomainDetails>;
+  getDnsPerformance(window?: string, dnsServer?: string, queryType?: string): Promise<DnsPerformanceMetrics>;
+  getDnsHistory(period?: string, limit?: number): Promise<DnsHistoryResponse>;
+  setDnsRetentionDays(days: number): Promise<number>;
+  setDnsPrivacyConfig(
+    persistHistory: boolean,
+    retentionDays: number,
+    maxInMemoryQueries?: number
+  ): Promise<DnsPrivacySettings>;
+  clearDnsHistory(): Promise<DnsHistoryResponse>;
+  exportDnsHistory(format: 'csv' | 'json', filePath?: string): Promise<DnsExportResult>;
+  getDnsDiagnostics(): Promise<DnsDiagnosticsReport>;
+  runDnsDiagnostic(targetServer?: string, testDomain?: string): Promise<DnsDiagnosticsReport>;
+  getDnsCacheInformation(): Promise<DnsCacheInfo>;
 }
 
 class RealSystemMonitorService implements ISystemMonitorService {
@@ -1112,6 +1157,301 @@ class RealSystemMonitorService implements ISystemMonitorService {
     }
     const res = await fetch('/api/network/wifi/security/guide');
     if (!res.ok) throw new Error(`Failed to load Wi-Fi security guide: ${res.statusText}`);
+    return await res.json();
+  }
+
+  // Phase 6: DNS Monitor APIs
+  async subscribeToDnsQueryStream(handler: (batch: DnsStreamBatch) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<DnsStreamBatch>('dns_query_stream', handler);
+  }
+
+  async subscribeToDnsStatisticsStream(handler: (stats: DnsStatistics) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<DnsStatistics>('dns_statistics_stream', handler);
+  }
+
+  async subscribeToDnsPerformanceStream(
+    handler: (perf: DnsPerformanceMetrics) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<DnsPerformanceMetrics>('dns_performance_stream', handler);
+  }
+
+  async subscribeToDnsMonitorStatus(
+    handler: (status: DnsMonitoringStatus) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<DnsMonitoringStatus>('dns_monitor_status', handler);
+  }
+
+  async subscribeToDnsMonitorError(handler: (err: string) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<string>('dns_monitor_error', handler);
+  }
+
+  async subscribeToDnsDiagnosticCompleted(
+    handler: (report: DnsDiagnosticsReport) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<DnsDiagnosticsReport>('dns_diagnostic_completed', handler);
+  }
+
+  async getDnsMonitorStatus(): Promise<DnsMonitoringStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsMonitoringStatus>('get_dns_monitor_status');
+    }
+    const res = await fetch('/api/network/dns/status');
+    if (!res.ok) throw new Error(`Failed to fetch DNS monitor status: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async startDnsMonitoring(interfaceName?: string | null): Promise<DnsMonitoringStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsMonitoringStatus>('start_dns_monitoring', {
+        interfaceName: interfaceName ?? null,
+      });
+    }
+    const res = await fetch('/api/network/dns/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ interfaceName: interfaceName ?? null }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to start DNS monitoring');
+    return data;
+  }
+
+  async stopDnsMonitoring(): Promise<DnsMonitoringStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsMonitoringStatus>('stop_dns_monitoring');
+    }
+    const res = await fetch('/api/network/dns/stop', { method: 'POST' });
+    if (!res.ok) throw new Error(`Failed to stop DNS monitoring: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getDnsQueries(filter?: DnsQueryFilter): Promise<DnsTransaction[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsTransaction[]>('get_dns_queries', {
+        filter: filter ?? null,
+      });
+    }
+    const qs = new URLSearchParams();
+    if (filter?.search) qs.set('search', filter.search);
+    if (filter?.queryType && filter.queryType !== 'all') qs.set('queryType', filter.queryType);
+    if (filter?.status && filter.status !== 'all') qs.set('status', filter.status);
+    if (filter?.transport && filter.transport !== 'all') qs.set('transport', filter.transport);
+    if (filter?.dnsServer && filter.dnsServer !== 'all') qs.set('dnsServer', filter.dnsServer);
+    if (filter?.clientIp && filter.clientIp !== 'all') qs.set('clientIp', filter.clientIp);
+    if (filter?.timeRange && filter.timeRange !== 'all') qs.set('timeRange', filter.timeRange);
+    if (filter?.minResponseMs != null) qs.set('minResponseMs', String(filter.minResponseMs));
+    if (filter?.maxResponseMs != null) qs.set('maxResponseMs', String(filter.maxResponseMs));
+    if (filter?.limit != null) qs.set('limit', String(filter.limit));
+    const q = qs.toString();
+    const res = await fetch(`/api/network/dns/queries${q ? `?${q}` : ''}`);
+    if (!res.ok) throw new Error(`Failed to read DNS queries: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getDnsQueryDetails(queryId: number): Promise<DnsTransactionDetails | null> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsTransactionDetails | null>('get_dns_query_details', {
+        queryId,
+      });
+    }
+    const res = await fetch(`/api/network/dns/queries/${encodeURIComponent(String(queryId))}`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Failed to read DNS query details: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getDnsServers(): Promise<DnsServerConfiguration> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsServerConfiguration>('get_dns_servers');
+    }
+    const res = await fetch('/api/network/dns/servers');
+    if (!res.ok) throw new Error(`Failed to read DNS servers: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getDnsStatistics(): Promise<DnsStatistics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsStatistics>('get_dns_statistics');
+    }
+    const res = await fetch('/api/network/dns/statistics');
+    if (!res.ok) throw new Error(`Failed to read DNS statistics: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getDnsDomainAnalytics(window?: string): Promise<DnsDomainAnalytics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsDomainAnalytics>('get_dns_domain_analytics', {
+        window: window ?? null,
+      });
+    }
+    const qs = window ? `?window=${encodeURIComponent(window)}` : '';
+    const res = await fetch(`/api/network/dns/analytics/domains${qs}`);
+    if (!res.ok) throw new Error(`Failed to read domain analytics: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getDnsDomainDetails(domain: string): Promise<DnsDomainDetails> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsDomainDetails>('get_dns_domain_details', { domain });
+    }
+    const res = await fetch(
+      `/api/network/dns/analytics/domain?domain=${encodeURIComponent(domain)}`
+    );
+    if (!res.ok) throw new Error(`Failed to read domain details: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getDnsPerformance(
+    window?: string,
+    dnsServer?: string,
+    queryType?: string
+  ): Promise<DnsPerformanceMetrics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsPerformanceMetrics>('get_dns_performance', {
+        window: window ?? null,
+        dnsServer: dnsServer ?? null,
+        queryType: queryType ?? null,
+      });
+    }
+    const qs = new URLSearchParams();
+    if (window) qs.set('window', window);
+    if (dnsServer && dnsServer !== 'all') qs.set('dnsServer', dnsServer);
+    if (queryType && queryType !== 'all') qs.set('queryType', queryType);
+    const res = await fetch(`/api/network/dns/performance?${qs.toString()}`);
+    if (!res.ok) throw new Error(`Failed to read DNS performance: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getDnsHistory(period?: string, limit?: number): Promise<DnsHistoryResponse> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsHistoryResponse>('get_dns_history', {
+        period: period ?? null,
+        limit: limit ?? null,
+      });
+    }
+    const qs = new URLSearchParams();
+    if (period) qs.set('period', period);
+    if (limit != null) qs.set('limit', String(limit));
+    const res = await fetch(`/api/network/dns/history?${qs.toString()}`);
+    if (!res.ok) throw new Error(`Failed to read DNS history: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async setDnsRetentionDays(days: number): Promise<number> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<number>('set_dns_retention_days', { days });
+    }
+    const res = await fetch('/api/network/dns/history/retention', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ days }),
+    });
+    const data = await res.json();
+    return Number(data?.retentionDays ?? days);
+  }
+
+  async setDnsPrivacyConfig(
+    persistHistory: boolean,
+    retentionDays: number,
+    maxInMemoryQueries?: number
+  ): Promise<DnsPrivacySettings> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsPrivacySettings>('set_dns_privacy_config', {
+        persistHistory,
+        retentionDays,
+        maxInMemoryQueries: maxInMemoryQueries ?? null,
+      });
+    }
+    const res = await fetch('/api/network/dns/privacy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ persistHistory, retentionDays, maxInMemoryQueries }),
+    });
+    if (!res.ok) throw new Error(`Failed to update DNS privacy settings: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async clearDnsHistory(): Promise<DnsHistoryResponse> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsHistoryResponse>('clear_dns_history');
+    }
+    const res = await fetch('/api/network/dns/history', { method: 'DELETE' });
+    if (!res.ok) throw new Error(`Failed to clear DNS history: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async exportDnsHistory(format: 'csv' | 'json', filePath?: string): Promise<DnsExportResult> {
+    const cleanName =
+      (filePath && filePath.trim()) ||
+      `sysmon-dns-history-${new Date().toISOString().replace(/[:.]/g, '-')}.${format}`;
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsExportResult>('export_dns_history', {
+        filePath: cleanName,
+        format,
+      });
+    }
+    if (filePath && (filePath.includes('/') || filePath.includes('\\'))) {
+      const res = await fetch('/api/network/dns/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format, filePath: cleanName }),
+      });
+      return await res.json();
+    }
+    const res = await fetch(`/api/network/dns/export?format=${encodeURIComponent(format)}`);
+    if (!res.ok) throw new Error(`Failed to export DNS history: ${res.statusText}`);
+    const count = Number(res.headers.get('X-Export-Count') || '0');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = cleanName.endsWith(`.${format}`) ? cleanName : `${cleanName}.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return {
+      success: true,
+      format,
+      path: a.download,
+      recordsExported: count,
+      bytesWritten: blob.size,
+      error: null,
+    };
+  }
+
+  async getDnsDiagnostics(): Promise<DnsDiagnosticsReport> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsDiagnosticsReport>('get_dns_diagnostics');
+    }
+    const res = await fetch('/api/network/dns/diagnostics');
+    if (!res.ok) throw new Error(`Failed to load DNS diagnostics: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async runDnsDiagnostic(targetServer?: string, testDomain?: string): Promise<DnsDiagnosticsReport> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsDiagnosticsReport>('run_dns_diagnostic', {
+        targetServer: targetServer ?? null,
+        testDomain: testDomain ?? null,
+      });
+    }
+    const res = await fetch('/api/network/dns/diagnostics/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetServer: targetServer ?? null, testDomain: testDomain ?? null }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to execute DNS diagnostics');
+    return data;
+  }
+
+  async getDnsCacheInformation(): Promise<DnsCacheInfo> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DnsCacheInfo>('get_dns_cache_information');
+    }
+    const res = await fetch('/api/network/dns/cache');
+    if (!res.ok) throw new Error(`Failed to inspect DNS cache: ${res.statusText}`);
     return await res.json();
   }
 
