@@ -44,6 +44,13 @@ use network::wifi::models::{
     WifiConnection, WifiHistoryResponse, WifiInterface, WifiNetwork, WifiScanResult, WifiScanStatus,
     WifiSecurityGuideItem, WifiSignalHistory, WifiSignalMeasurement,
 };
+use network::security::models::{
+    AllowlistRule, EndpointDetails, ListeningPortRecord, MonitoredEndpoint, NetworkAnomaly,
+    NewAllowlistRuleInput, PortClassification, PortSecuritySnapshot, SecurityAlert,
+    SecurityAlertDetails, SecurityAlertFilter, SecurityBaseline, SecurityDetectionRule,
+    SecurityEvent, SecurityEventFilter, SecurityExportResult, SecurityMonitoringStatus,
+    SecurityOverview, SecurityRuleConfig, SecuritySettings, SecurityStatistics,
+};
 use shortcuts::GlobalShortcutManager;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -892,6 +899,291 @@ async fn get_dns_cache_information(state: State<'_, AppState>) -> Result<DnsCach
 }
 
 #[tauri::command]
+async fn get_security_overview(state: State<'_, AppState>) -> Result<SecurityOverview, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_security_overview())
+        .await
+        .map_err(|e| format!("Failed to read security overview: {}", e))
+}
+
+#[tauri::command]
+async fn get_security_status(
+    state: State<'_, AppState>,
+) -> Result<SecurityMonitoringStatus, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_security_status())
+        .await
+        .map_err(|e| format!("Failed to read security status: {}", e))
+}
+
+#[tauri::command]
+async fn get_security_statistics(state: State<'_, AppState>) -> Result<SecurityStatistics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_security_statistics())
+        .await
+        .map_err(|e| format!("Failed to read security statistics: {}", e))
+}
+
+#[tauri::command]
+async fn get_security_alerts(
+    filter: Option<SecurityAlertFilter>,
+    state: State<'_, AppState>,
+) -> Result<Vec<SecurityAlert>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_security_alerts(filter))
+        .await
+        .map_err(|e| format!("Failed to fetch security alerts: {}", e))
+}
+
+#[tauri::command]
+async fn get_security_alert_details(
+    alert_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<SecurityAlertDetails>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_security_alert_details(alert_id))
+        .await
+        .map_err(|e| format!("Failed to fetch security alert details: {}", e))
+}
+
+#[tauri::command]
+async fn update_security_alert_status(
+    app: AppHandle,
+    alert_id: String,
+    status: String,
+    reason: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<SecurityAlert, String> {
+    let engine = state.engine.clone();
+    let updated = tokio::task::spawn_blocking(move || {
+        engine.update_security_alert_status(alert_id, status, reason)
+    })
+    .await
+    .map_err(|e| format!("Failed to update security alert status: {}", e))??;
+    let _ = app.emit("security_alert_updated", &updated);
+    Ok(updated)
+}
+
+#[tauri::command]
+async fn add_security_alert_note(
+    app: AppHandle,
+    alert_id: String,
+    note: String,
+    state: State<'_, AppState>,
+) -> Result<SecurityAlert, String> {
+    let engine = state.engine.clone();
+    let updated =
+        tokio::task::spawn_blocking(move || engine.add_security_alert_note(alert_id, note))
+            .await
+            .map_err(|e| format!("Failed to add investigation note: {}", e))??;
+    let _ = app.emit("security_alert_updated", &updated);
+    Ok(updated)
+}
+
+#[tauri::command]
+async fn get_security_events(
+    filter: Option<SecurityEventFilter>,
+    state: State<'_, AppState>,
+) -> Result<Vec<SecurityEvent>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_security_events(filter))
+        .await
+        .map_err(|e| format!("Failed to fetch security events: {}", e))
+}
+
+#[tauri::command]
+async fn get_security_rules(
+    state: State<'_, AppState>,
+) -> Result<Vec<SecurityDetectionRule>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_security_rules())
+        .await
+        .map_err(|e| format!("Failed to fetch security rules: {}", e))
+}
+
+#[tauri::command]
+async fn update_security_rule(
+    rule: SecurityRuleConfig,
+    state: State<'_, AppState>,
+) -> Result<Vec<SecurityDetectionRule>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.update_security_rule(rule))
+        .await
+        .map_err(|e| format!("Failed to update security rule: {}", e))?
+}
+
+#[tauri::command]
+async fn get_security_settings(state: State<'_, AppState>) -> Result<SecuritySettings, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_security_settings())
+        .await
+        .map_err(|e| format!("Failed to read security settings: {}", e))
+}
+
+#[tauri::command]
+async fn update_security_settings(
+    settings: SecuritySettings,
+    state: State<'_, AppState>,
+) -> Result<SecuritySettings, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.update_security_settings(settings))
+        .await
+        .map_err(|e| format!("Failed to save security settings: {}", e))
+}
+
+#[tauri::command]
+async fn set_security_monitoring_enabled(
+    app: AppHandle,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<SecurityMonitoringStatus, String> {
+    let engine = state.engine.clone();
+    let st = tokio::task::spawn_blocking(move || engine.set_security_monitoring_enabled(enabled))
+        .await
+        .map_err(|e| format!("Failed to toggle security monitoring: {}", e))?;
+    let _ = app.emit("security_monitor_status", &st);
+    Ok(st)
+}
+
+#[tauri::command]
+async fn get_security_allowlist(state: State<'_, AppState>) -> Result<Vec<AllowlistRule>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_security_allowlist())
+        .await
+        .map_err(|e| format!("Failed to read allowlist: {}", e))
+}
+
+#[tauri::command]
+async fn add_security_allowlist_rule(
+    input: NewAllowlistRuleInput,
+    state: State<'_, AppState>,
+) -> Result<AllowlistRule, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.add_security_allowlist_rule(input))
+        .await
+        .map_err(|e| format!("Failed to add allowlist rule: {}", e))?
+}
+
+#[tauri::command]
+async fn remove_security_allowlist_rule(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.remove_security_allowlist_rule(id))
+        .await
+        .map_err(|e| format!("Failed to remove allowlist rule: {}", e))
+}
+
+#[tauri::command]
+async fn toggle_security_allowlist_rule(
+    id: String,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<Option<AllowlistRule>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.toggle_security_allowlist_rule(id, enabled))
+        .await
+        .map_err(|e| format!("Failed to toggle allowlist rule: {}", e))
+}
+
+#[tauri::command]
+async fn get_security_listening_ports(
+    state: State<'_, AppState>,
+) -> Result<PortSecuritySnapshot, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_security_listening_ports())
+        .await
+        .map_err(|e| format!("Failed to inspect listening ports: {}", e))
+}
+
+#[tauri::command]
+async fn classify_security_listening_port(
+    port_key: String,
+    classification: PortClassification,
+    state: State<'_, AppState>,
+) -> Result<ListeningPortRecord, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || {
+        engine.classify_security_listening_port(port_key, classification)
+    })
+    .await
+    .map_err(|e| format!("Failed to classify listening port: {}", e))?
+}
+
+#[tauri::command]
+async fn get_security_endpoints(
+    state: State<'_, AppState>,
+) -> Result<Vec<MonitoredEndpoint>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_security_endpoints())
+        .await
+        .map_err(|e| format!("Failed to fetch endpoint history: {}", e))
+}
+
+#[tauri::command]
+async fn get_security_endpoint_details(
+    ip_or_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<EndpointDetails>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_security_endpoint_details(ip_or_id))
+        .await
+        .map_err(|e| format!("Failed to fetch endpoint details: {}", e))
+}
+
+#[tauri::command]
+async fn get_security_baseline(state: State<'_, AppState>) -> Result<SecurityBaseline, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_security_baseline())
+        .await
+        .map_err(|e| format!("Failed to fetch security baseline: {}", e))
+}
+
+#[tauri::command]
+async fn reset_security_baseline(state: State<'_, AppState>) -> Result<SecurityBaseline, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.reset_security_baseline())
+        .await
+        .map_err(|e| format!("Failed to reset security baseline: {}", e))
+}
+
+#[tauri::command]
+async fn get_security_anomalies(
+    state: State<'_, AppState>,
+) -> Result<Vec<NetworkAnomaly>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_security_anomalies())
+        .await
+        .map_err(|e| format!("Failed to read network anomalies: {}", e))
+}
+
+#[tauri::command]
+async fn clear_security_history(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SecurityOverview, String> {
+    let engine = state.engine.clone();
+    let overview = tokio::task::spawn_blocking(move || engine.clear_security_history())
+        .await
+        .map_err(|e| format!("Failed to clear security history: {}", e))?;
+    let _ = app.emit("security_overview_stream", &overview);
+    Ok(overview)
+}
+
+#[tauri::command]
+async fn export_security_alerts(
+    file_path: String,
+    format: String,
+    state: State<'_, AppState>,
+) -> Result<SecurityExportResult, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.export_security_alerts(file_path, format))
+        .await
+        .map_err(|e| format!("Failed to export security alerts: {}", e))
+}
+
+#[tauri::command]
 async fn get_desktop_state(state: State<'_, AppState>) -> Result<DesktopTelemetryPayload, String> {
     let engine = state.engine.clone();
     let desktop = state.desktop.clone();
@@ -1405,9 +1697,11 @@ fn main() {
                         }
 
                         let engine_ref = net_engine.clone();
-                        if let Ok((stream_payload, process_payload, conn_payload)) =
+                        if let Ok(((stream_payload, process_payload, conn_payload), sec_payload)) =
                             tokio::task::spawn_blocking(move || {
-                                engine_ref.collect_network_streams()
+                                let streams = engine_ref.collect_network_streams();
+                                let sec = engine_ref.evaluate_security_from_cached_snapshots();
+                                (streams, sec)
                             })
                             .await
                         {
@@ -1419,6 +1713,26 @@ fn main() {
                             if !conn_payload.new_events.is_empty() {
                                 let _ = net_app_handle
                                     .emit("network_connection_event", &conn_payload.new_events);
+                            }
+                            let _ = net_app_handle
+                                .emit("security_overview_stream", &sec_payload.overview);
+                            let _ = net_app_handle
+                                .emit("security_monitor_status", &sec_payload.overview.status);
+                            let _ = net_app_handle
+                                .emit("security_statistics_stream", &sec_payload.overview.statistics);
+                            for alert in &sec_payload.new_alerts {
+                                let _ = net_app_handle.emit("security_alert_created", alert);
+                            }
+                            for alert in &sec_payload.updated_alerts {
+                                let _ = net_app_handle.emit("security_alert_updated", alert);
+                            }
+                            if !sec_payload.new_events.is_empty() {
+                                let _ = net_app_handle
+                                    .emit("security_event_stream", &sec_payload.new_events);
+                            }
+                            for notif in &sec_payload.notifications {
+                                let _ = net_app_handle
+                                    .emit("security_notification_dispatch", notif);
                             }
                         }
                     }
@@ -1632,6 +1946,32 @@ fn main() {
             get_dns_diagnostics,
             run_dns_diagnostic,
             get_dns_cache_information,
+            get_security_overview,
+            get_security_status,
+            get_security_statistics,
+            get_security_alerts,
+            get_security_alert_details,
+            update_security_alert_status,
+            add_security_alert_note,
+            get_security_events,
+            get_security_rules,
+            update_security_rule,
+            get_security_settings,
+            update_security_settings,
+            set_security_monitoring_enabled,
+            get_security_allowlist,
+            add_security_allowlist_rule,
+            remove_security_allowlist_rule,
+            toggle_security_allowlist_rule,
+            get_security_listening_ports,
+            classify_security_listening_port,
+            get_security_endpoints,
+            get_security_endpoint_details,
+            get_security_baseline,
+            reset_security_baseline,
+            get_security_anomalies,
+            clear_security_history,
+            export_security_alerts,
             get_desktop_state,
             get_desktop_config,
             update_desktop_config,

@@ -31,6 +31,15 @@ use crate::network::wifi::models::{
 };
 use crate::network::wifi::security::build_security_guide;
 use crate::network::wifi::WifiManager;
+use crate::network::security::models::{
+    AllowlistRule, EndpointDetails, ListeningPortRecord, MonitoredEndpoint, NetworkAnomaly,
+    NewAllowlistRuleInput, PortClassification, PortSecuritySnapshot, SecurityAlert,
+    SecurityAlertDetails, SecurityAlertFilter, SecurityBaseline, SecurityDetectionRule,
+    SecurityEvent, SecurityEventFilter, SecurityExportResult, SecurityMonitoringStatus,
+    SecurityOverview, SecurityRuleConfig, SecuritySettings, SecurityStatistics,
+    SecurityStreamPayload,
+};
+use crate::network::security::{SecurityEvaluationInput, SecurityMonitorManager};
 use crate::network::{AdvancedNetworkMonitor, NetworkMonitor, NetworkStreamPayload};
 use crate::platform::{build_system_info, collect_static_platform_info, PlatformStaticInfo};
 use crate::processes::ProcessMonitor;
@@ -53,6 +62,7 @@ pub struct MonitorEngine {
     packet_capture: Mutex<PacketCaptureManager>,
     wifi: Mutex<WifiManager>,
     dns: Mutex<DnsMonitorManager>,
+    security: Mutex<SecurityMonitorManager>,
     process_monitor: Mutex<ProcessMonitor>,
     static_platform: PlatformStaticInfo,
     boot_time_secs: u64,
@@ -85,6 +95,7 @@ impl MonitorEngine {
             packet_capture: Mutex::new(PacketCaptureManager::new()),
             wifi: Mutex::new(WifiManager::new()),
             dns: Mutex::new(DnsMonitorManager::new()),
+            security: Mutex::new(SecurityMonitorManager::new()),
             process_monitor: Mutex::new(ProcessMonitor::new()),
             static_platform,
             boot_time_secs,
@@ -459,6 +470,9 @@ impl MonitorEngine {
         drop(wifi);
         let mut dns = self.dns.lock().unwrap();
         dns.flush_history();
+        drop(dns);
+        let mut sec = self.security.lock().unwrap();
+        sec.flush_if_needed(true);
     }
 
     pub fn get_packet_capture_interfaces(&self) -> Vec<PacketCaptureInterface> {
@@ -860,5 +874,225 @@ impl MonitorEngine {
         let ifaces = self.get_network_interfaces();
         let mut dns = self.dns.lock().unwrap();
         dns.poll_and_drain(&ifaces)
+    }
+
+    // =========================================================================
+    // Phase 7: Network Security Monitor Methods (reuses existing snapshots)
+    // =========================================================================
+
+    pub fn evaluate_security_from_cached_snapshots(&self) -> SecurityStreamPayload {
+        let (overview, processes, connections, new_events) = {
+            let adv = self.advanced_network.lock().unwrap();
+            let ov = adv.get_cached_overview();
+            let procs = adv.get_cached_processes();
+            let conns = adv.get_cached_connections();
+            let evts = adv.get_last_connection_events();
+            (ov, procs, conns, evts)
+        };
+
+        let overview = match overview {
+            Some(ov) => ov,
+            None => self.collect_network_stream().overview,
+        };
+        let (processes, connections, new_events) = if processes.is_empty() && connections.is_empty() {
+            let adv = self.advanced_network.lock().unwrap();
+            (
+                adv.get_cached_processes(),
+                adv.get_cached_connections(),
+                adv.get_last_connection_events(),
+            )
+        } else {
+            (processes, connections, new_events)
+        };
+
+        let ifaces = overview.interfaces.clone();
+        let (dns_status, dns_servers, dns_transactions) = {
+            let mut dns = self.dns.lock().unwrap();
+            let st = dns.get_status(&ifaces);
+            let srv = dns.get_server_configuration(&ifaces);
+            let txs = dns.get_queries(&DnsQueryFilter {
+                limit: Some(500),
+                ..Default::default()
+            });
+            (st, srv, txs)
+        };
+
+        let (pkt_status, pkt_perms) = {
+            let mut pm = self.packet_capture.lock().unwrap();
+            let perms = pm.get_permissions();
+            let st = pm.get_status();
+            (st, perms)
+        };
+
+        let now_ms = crate::network::security::engine::now_ms();
+        let mut sec = self.security.lock().unwrap();
+        sec.evaluate_tick(SecurityEvaluationInput {
+            overview: &overview,
+            processes: &processes,
+            connections: &connections,
+            new_connection_events: &new_events,
+            dns_status: &dns_status,
+            dns_servers: &dns_servers,
+            dns_transactions: &dns_transactions,
+            packet_status: &pkt_status,
+            packet_permissions: &pkt_perms,
+            now_ms,
+        })
+    }
+
+    pub fn get_security_overview(&self) -> SecurityOverview {
+        let sec = self.security.lock().unwrap();
+        let cached = sec.get_overview();
+        if sec.get_monitored_endpoints().is_empty() && cached.status.last_evaluated_ms.is_none() {
+            drop(sec);
+            return self.evaluate_security_from_cached_snapshots().overview;
+        }
+        cached
+    }
+
+    pub fn get_security_status(&self) -> SecurityMonitoringStatus {
+        self.get_security_overview().status
+    }
+
+    pub fn get_security_statistics(&self) -> SecurityStatistics {
+        self.get_security_overview().statistics
+    }
+
+    pub fn get_security_alerts(&self, filter: Option<SecurityAlertFilter>) -> Vec<SecurityAlert> {
+        let sec = self.security.lock().unwrap();
+        sec.get_alerts(filter)
+    }
+
+    pub fn get_security_alert_details(&self, alert_id: String) -> Option<SecurityAlertDetails> {
+        let sec = self.security.lock().unwrap();
+        sec.get_alert_details(&alert_id)
+    }
+
+    pub fn update_security_alert_status(
+        &self,
+        alert_id: String,
+        status: String,
+        reason: Option<String>,
+    ) -> Result<SecurityAlert, String> {
+        let mut sec = self.security.lock().unwrap();
+        sec.update_alert_status(&alert_id, &status, reason)
+    }
+
+    pub fn add_security_alert_note(
+        &self,
+        alert_id: String,
+        note: String,
+    ) -> Result<SecurityAlert, String> {
+        let mut sec = self.security.lock().unwrap();
+        sec.add_alert_note(&alert_id, &note)
+    }
+
+    pub fn get_security_events(&self, filter: Option<SecurityEventFilter>) -> Vec<SecurityEvent> {
+        let sec = self.security.lock().unwrap();
+        sec.get_events(filter)
+    }
+
+    pub fn get_security_rules(&self) -> Vec<SecurityDetectionRule> {
+        let sec = self.security.lock().unwrap();
+        sec.get_rules()
+    }
+
+    pub fn update_security_rule(
+        &self,
+        rule: SecurityRuleConfig,
+    ) -> Result<Vec<SecurityDetectionRule>, String> {
+        let mut sec = self.security.lock().unwrap();
+        sec.update_rule(rule)
+    }
+
+    pub fn get_security_settings(&self) -> SecuritySettings {
+        let sec = self.security.lock().unwrap();
+        sec.settings.clone()
+    }
+
+    pub fn update_security_settings(&self, settings: SecuritySettings) -> SecuritySettings {
+        let mut sec = self.security.lock().unwrap();
+        sec.update_settings(settings)
+    }
+
+    pub fn set_security_monitoring_enabled(&self, enabled: bool) -> SecurityMonitoringStatus {
+        let mut sec = self.security.lock().unwrap();
+        sec.set_monitoring_enabled(enabled)
+    }
+
+    pub fn get_security_allowlist(&self) -> Vec<AllowlistRule> {
+        let sec = self.security.lock().unwrap();
+        sec.get_allowlist()
+    }
+
+    pub fn add_security_allowlist_rule(
+        &self,
+        input: NewAllowlistRuleInput,
+    ) -> Result<AllowlistRule, String> {
+        let mut sec = self.security.lock().unwrap();
+        sec.add_allowlist_rule(input)
+    }
+
+    pub fn remove_security_allowlist_rule(&self, id: String) -> bool {
+        let mut sec = self.security.lock().unwrap();
+        sec.remove_allowlist_rule(&id)
+    }
+
+    pub fn toggle_security_allowlist_rule(
+        &self,
+        id: String,
+        enabled: bool,
+    ) -> Option<AllowlistRule> {
+        let mut sec = self.security.lock().unwrap();
+        sec.toggle_allowlist_rule(&id, enabled)
+    }
+
+    pub fn get_security_listening_ports(&self) -> PortSecuritySnapshot {
+        let sec = self.security.lock().unwrap();
+        sec.get_listening_ports_snapshot()
+    }
+
+    pub fn classify_security_listening_port(
+        &self,
+        port_key: String,
+        classification: PortClassification,
+    ) -> Result<ListeningPortRecord, String> {
+        let mut sec = self.security.lock().unwrap();
+        sec.classify_listening_port(&port_key, classification)
+    }
+
+    pub fn get_security_endpoints(&self) -> Vec<MonitoredEndpoint> {
+        let sec = self.security.lock().unwrap();
+        sec.get_monitored_endpoints()
+    }
+
+    pub fn get_security_endpoint_details(&self, ip_or_id: String) -> Option<EndpointDetails> {
+        let sec = self.security.lock().unwrap();
+        sec.get_endpoint_details(&ip_or_id)
+    }
+
+    pub fn get_security_baseline(&self) -> SecurityBaseline {
+        let sec = self.security.lock().unwrap();
+        sec.get_baseline()
+    }
+
+    pub fn reset_security_baseline(&self) -> SecurityBaseline {
+        let mut sec = self.security.lock().unwrap();
+        sec.reset_baseline_data()
+    }
+
+    pub fn get_security_anomalies(&self) -> Vec<NetworkAnomaly> {
+        let sec = self.security.lock().unwrap();
+        sec.get_anomalies()
+    }
+
+    pub fn clear_security_history(&self) -> SecurityOverview {
+        let mut sec = self.security.lock().unwrap();
+        sec.clear_security_history()
+    }
+
+    pub fn export_security_alerts(&self, file_path: String, format: String) -> SecurityExportResult {
+        let sec = self.security.lock().unwrap();
+        sec.export_alerts(&file_path, &format)
     }
 }

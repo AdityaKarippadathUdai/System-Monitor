@@ -153,6 +153,8 @@ export type {
   DnsStreamBatch,
 } from './dns';
 
+export * from './security';
+
 export type NetworkInterfaceType = 'wifi' | 'ethernet' | 'vpn' | 'virtual' | 'loopback';
 
 export interface NetworkInterface {

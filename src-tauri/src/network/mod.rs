@@ -8,6 +8,7 @@ pub mod interfaces;
 pub mod models;
 pub mod packet_monitor;
 pub mod processes;
+pub mod security;
 pub mod statistics;
 pub mod traffic;
 pub mod wifi;
@@ -586,6 +587,17 @@ impl AdvancedNetworkMonitor {
 
     pub fn get_cached_processes(&self) -> Vec<ProcessNetworkUsage> {
         self.last_processes.clone()
+    }
+
+    pub fn get_cached_overview(&self) -> Option<NetworkTrafficOverview> {
+        self.last_overview.clone()
+    }
+
+    pub fn get_last_connection_events(&self) -> Vec<ConnectionEvent> {
+        self.last_connection_stream
+            .as_ref()
+            .map(|s| s.new_events.clone())
+            .unwrap_or_default()
     }
 
     pub fn get_process_details(&self, pid: u32, sys: &System) -> Option<ProcessNetworkDetails> {

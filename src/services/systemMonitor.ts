@@ -76,6 +76,30 @@ import {
   SystemOverview,
   PingResult,
 } from '../types/system';
+import type {
+  AllowlistRule,
+  EndpointDetails,
+  ListeningPortRecord,
+  MonitoredEndpoint,
+  NetworkAnomaly,
+  NewAllowlistRuleInput,
+  PortClassification,
+  PortSecuritySnapshot,
+  SecurityAlert,
+  SecurityAlertDetails,
+  SecurityAlertFilter,
+  SecurityBaseline,
+  SecurityDetectionRule,
+  SecurityEvent,
+  SecurityEventFilter,
+  SecurityExportResult,
+  SecurityMonitoringStatus,
+  SecurityNotificationDispatch,
+  SecurityOverview,
+  SecurityRuleConfig,
+  SecuritySettings,
+  SecurityStatistics,
+} from '../types/security';
 import { ProcessInfo } from '../types/process';
 import {
   isTauriEnvironment,
@@ -239,6 +263,41 @@ export interface ISystemMonitorService {
   getDnsDiagnostics(): Promise<DnsDiagnosticsReport>;
   runDnsDiagnostic(targetServer?: string, testDomain?: string): Promise<DnsDiagnosticsReport>;
   getDnsCacheInformation(): Promise<DnsCacheInfo>;
+
+  // Phase 7 Network Security Monitor APIs
+  subscribeToSecurityOverviewStream(handler: (overview: SecurityOverview) => void): Promise<UnlistenFn>;
+  subscribeToSecurityMonitorStatus(handler: (status: SecurityMonitoringStatus) => void): Promise<UnlistenFn>;
+  subscribeToSecurityStatisticsStream(handler: (stats: SecurityStatistics) => void): Promise<UnlistenFn>;
+  subscribeToSecurityAlertCreated(handler: (alert: SecurityAlert) => void): Promise<UnlistenFn>;
+  subscribeToSecurityAlertUpdated(handler: (alert: SecurityAlert) => void): Promise<UnlistenFn>;
+  subscribeToSecurityEventStream(handler: (events: SecurityEvent[]) => void): Promise<UnlistenFn>;
+  subscribeToSecurityNotificationDispatch(handler: (notif: SecurityNotificationDispatch) => void): Promise<UnlistenFn>;
+  getSecurityOverview(): Promise<SecurityOverview>;
+  getSecurityStatus(): Promise<SecurityMonitoringStatus>;
+  getSecurityStatistics(): Promise<SecurityStatistics>;
+  getSecurityAlerts(filter?: SecurityAlertFilter): Promise<SecurityAlert[]>;
+  getSecurityAlertDetails(alertId: string): Promise<SecurityAlertDetails | null>;
+  updateSecurityAlertStatus(alertId: string, status: string, reason?: string): Promise<SecurityAlert>;
+  addSecurityAlertNote(alertId: string, note: string): Promise<SecurityAlert>;
+  getSecurityEvents(filter?: SecurityEventFilter): Promise<SecurityEvent[]>;
+  getSecurityRules(): Promise<SecurityDetectionRule[]>;
+  updateSecurityRule(rule: SecurityRuleConfig): Promise<SecurityDetectionRule[]>;
+  getSecuritySettings(): Promise<SecuritySettings>;
+  updateSecuritySettings(settings: SecuritySettings): Promise<SecuritySettings>;
+  setSecurityMonitoringEnabled(enabled: boolean): Promise<SecurityMonitoringStatus>;
+  getSecurityAllowlist(): Promise<AllowlistRule[]>;
+  addSecurityAllowlistRule(input: NewAllowlistRuleInput): Promise<AllowlistRule>;
+  removeSecurityAllowlistRule(id: string): Promise<boolean>;
+  toggleSecurityAllowlistRule(id: string, enabled: boolean): Promise<AllowlistRule | null>;
+  getSecurityListeningPorts(): Promise<PortSecuritySnapshot>;
+  classifySecurityListeningPort(portKey: string, classification: PortClassification): Promise<ListeningPortRecord>;
+  getSecurityEndpoints(): Promise<MonitoredEndpoint[]>;
+  getSecurityEndpointDetails(ipOrId: string): Promise<EndpointDetails | null>;
+  getSecurityBaseline(): Promise<SecurityBaseline>;
+  resetSecurityBaseline(): Promise<SecurityBaseline>;
+  getSecurityAnomalies(): Promise<NetworkAnomaly[]>;
+  clearSecurityHistory(): Promise<SecurityOverview>;
+  exportSecurityAlerts(format: 'csv' | 'json', filePath?: string): Promise<SecurityExportResult>;
 }
 
 class RealSystemMonitorService implements ISystemMonitorService {
@@ -1453,6 +1512,412 @@ class RealSystemMonitorService implements ISystemMonitorService {
     const res = await fetch('/api/network/dns/cache');
     if (!res.ok) throw new Error(`Failed to inspect DNS cache: ${res.statusText}`);
     return await res.json();
+  }
+
+  // Phase 7: Network Security Monitor APIs
+  async subscribeToSecurityOverviewStream(
+    handler: (overview: SecurityOverview) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<SecurityOverview>('security_overview_stream', handler);
+  }
+
+  async subscribeToSecurityMonitorStatus(
+    handler: (status: SecurityMonitoringStatus) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<SecurityMonitoringStatus>('security_monitor_status', handler);
+  }
+
+  async subscribeToSecurityStatisticsStream(
+    handler: (stats: SecurityStatistics) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<SecurityStatistics>('security_statistics_stream', handler);
+  }
+
+  async subscribeToSecurityAlertCreated(
+    handler: (alert: SecurityAlert) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<SecurityAlert>('security_alert_created', handler);
+  }
+
+  async subscribeToSecurityAlertUpdated(
+    handler: (alert: SecurityAlert) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<SecurityAlert>('security_alert_updated', handler);
+  }
+
+  async subscribeToSecurityEventStream(
+    handler: (events: SecurityEvent[]) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<SecurityEvent[]>('security_event_stream', handler);
+  }
+
+  async subscribeToSecurityNotificationDispatch(
+    handler: (notif: SecurityNotificationDispatch) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<SecurityNotificationDispatch>(
+      'security_notification_dispatch',
+      handler
+    );
+  }
+
+  async getSecurityOverview(): Promise<SecurityOverview> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecurityOverview>('get_security_overview');
+    }
+    const res = await fetch('/api/network/security/overview');
+    if (!res.ok) throw new Error(`Failed to fetch security overview: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getSecurityStatus(): Promise<SecurityMonitoringStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecurityMonitoringStatus>('get_security_status');
+    }
+    const res = await fetch('/api/network/security/status');
+    if (!res.ok) throw new Error(`Failed to fetch security status: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getSecurityStatistics(): Promise<SecurityStatistics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecurityStatistics>('get_security_statistics');
+    }
+    const res = await fetch('/api/network/security/statistics');
+    if (!res.ok) throw new Error(`Failed to fetch security statistics: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getSecurityAlerts(filter?: SecurityAlertFilter): Promise<SecurityAlert[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecurityAlert[]>('get_security_alerts', {
+        filter: filter ?? null,
+      });
+    }
+    const qs = new URLSearchParams();
+    if (filter?.search) qs.set('search', filter.search);
+    if (filter?.severity && filter.severity !== 'all') qs.set('severity', filter.severity);
+    if (filter?.category && filter.category !== 'all') qs.set('category', filter.category);
+    if (filter?.status && filter.status !== 'all') qs.set('status', filter.status);
+    if (filter?.sourceModule && filter.sourceModule !== 'all') {
+      qs.set('sourceModule', filter.sourceModule);
+    }
+    if (filter?.limit != null) qs.set('limit', String(filter.limit));
+    const q = qs.toString();
+    const res = await fetch(`/api/network/security/alerts${q ? `?${q}` : ''}`);
+    if (!res.ok) throw new Error(`Failed to fetch security alerts: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getSecurityAlertDetails(alertId: string): Promise<SecurityAlertDetails | null> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecurityAlertDetails | null>(
+        'get_security_alert_details',
+        { alertId }
+      );
+    }
+    const res = await fetch(`/api/network/security/alerts/${encodeURIComponent(alertId)}`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Failed to fetch security alert details: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async updateSecurityAlertStatus(
+    alertId: string,
+    status: string,
+    reason?: string
+  ): Promise<SecurityAlert> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecurityAlert>('update_security_alert_status', {
+        alertId,
+        status,
+        reason: reason ?? null,
+      });
+    }
+    const res = await fetch(`/api/network/security/alerts/${encodeURIComponent(alertId)}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status, reason: reason ?? null }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to update security alert status');
+    return data;
+  }
+
+  async addSecurityAlertNote(alertId: string, note: string): Promise<SecurityAlert> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecurityAlert>('add_security_alert_note', {
+        alertId,
+        note,
+      });
+    }
+    const res = await fetch(`/api/network/security/alerts/${encodeURIComponent(alertId)}/notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to add investigation note');
+    return data;
+  }
+
+  async getSecurityEvents(filter?: SecurityEventFilter): Promise<SecurityEvent[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecurityEvent[]>('get_security_events', {
+        filter: filter ?? null,
+      });
+    }
+    const qs = new URLSearchParams();
+    if (filter?.search) qs.set('search', filter.search);
+    if (filter?.severity && filter.severity !== 'all') qs.set('severity', filter.severity);
+    if (filter?.category && filter.category !== 'all') qs.set('category', filter.category);
+    if (filter?.timeRange && filter.timeRange !== 'all') qs.set('timeRange', filter.timeRange);
+    if (filter?.limit != null) qs.set('limit', String(filter.limit));
+    const q = qs.toString();
+    const res = await fetch(`/api/network/security/events${q ? `?${q}` : ''}`);
+    if (!res.ok) throw new Error(`Failed to fetch security events: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getSecurityRules(): Promise<SecurityDetectionRule[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecurityDetectionRule[]>('get_security_rules');
+    }
+    const res = await fetch('/api/network/security/rules');
+    if (!res.ok) throw new Error(`Failed to fetch security rules: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async updateSecurityRule(rule: SecurityRuleConfig): Promise<SecurityDetectionRule[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecurityDetectionRule[]>('update_security_rule', { rule });
+    }
+    const res = await fetch('/api/network/security/rules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(rule),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to update security rule');
+    return data;
+  }
+
+  async getSecuritySettings(): Promise<SecuritySettings> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecuritySettings>('get_security_settings');
+    }
+    const res = await fetch('/api/network/security/settings');
+    if (!res.ok) throw new Error(`Failed to fetch security settings: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async updateSecuritySettings(settings: SecuritySettings): Promise<SecuritySettings> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecuritySettings>('update_security_settings', { settings });
+    }
+    const res = await fetch('/api/network/security/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    });
+    if (!res.ok) throw new Error(`Failed to save security settings: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async setSecurityMonitoringEnabled(enabled: boolean): Promise<SecurityMonitoringStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecurityMonitoringStatus>(
+        'set_security_monitoring_enabled',
+        { enabled }
+      );
+    }
+    const res = await fetch('/api/network/security/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    if (!res.ok) throw new Error(`Failed to toggle security monitoring: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getSecurityAllowlist(): Promise<AllowlistRule[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<AllowlistRule[]>('get_security_allowlist');
+    }
+    const res = await fetch('/api/network/security/allowlist');
+    if (!res.ok) throw new Error(`Failed to fetch allowlist: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async addSecurityAllowlistRule(input: NewAllowlistRuleInput): Promise<AllowlistRule> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<AllowlistRule>('add_security_allowlist_rule', { input });
+    }
+    const res = await fetch('/api/network/security/allowlist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to add allowlist rule');
+    return data;
+  }
+
+  async removeSecurityAllowlistRule(id: string): Promise<boolean> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<boolean>('remove_security_allowlist_rule', { id });
+    }
+    const res = await fetch(`/api/network/security/allowlist/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) throw new Error(`Failed to remove allowlist rule: ${res.statusText}`);
+    const data = await res.json();
+    return Boolean(data?.removed);
+  }
+
+  async toggleSecurityAllowlistRule(id: string, enabled: boolean): Promise<AllowlistRule | null> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<AllowlistRule | null>('toggle_security_allowlist_rule', {
+        id,
+        enabled,
+      });
+    }
+    const res = await fetch(`/api/network/security/allowlist/${encodeURIComponent(id)}/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    if (!res.ok) throw new Error(`Failed to toggle allowlist rule: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getSecurityListeningPorts(): Promise<PortSecuritySnapshot> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PortSecuritySnapshot>('get_security_listening_ports');
+    }
+    const res = await fetch('/api/network/security/ports');
+    if (!res.ok) throw new Error(`Failed to inspect listening ports: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async classifySecurityListeningPort(
+    portKey: string,
+    classification: PortClassification
+  ): Promise<ListeningPortRecord> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<ListeningPortRecord>('classify_security_listening_port', {
+        portKey,
+        classification,
+      });
+    }
+    const res = await fetch('/api/network/security/ports/classify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ portKey, classification }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to classify listening port');
+    return data;
+  }
+
+  async getSecurityEndpoints(): Promise<MonitoredEndpoint[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<MonitoredEndpoint[]>('get_security_endpoints');
+    }
+    const res = await fetch('/api/network/security/endpoints');
+    if (!res.ok) throw new Error(`Failed to fetch monitored endpoints: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getSecurityEndpointDetails(ipOrId: string): Promise<EndpointDetails | null> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<EndpointDetails | null>(
+        'get_security_endpoint_details',
+        { ipOrId }
+      );
+    }
+    const res = await fetch(`/api/network/security/endpoints/${encodeURIComponent(ipOrId)}`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Failed to fetch endpoint details: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getSecurityBaseline(): Promise<SecurityBaseline> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecurityBaseline>('get_security_baseline');
+    }
+    const res = await fetch('/api/network/security/baseline');
+    if (!res.ok) throw new Error(`Failed to fetch security baseline: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async resetSecurityBaseline(): Promise<SecurityBaseline> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecurityBaseline>('reset_security_baseline');
+    }
+    const res = await fetch('/api/network/security/baseline/reset', { method: 'POST' });
+    if (!res.ok) throw new Error(`Failed to reset security baseline: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getSecurityAnomalies(): Promise<NetworkAnomaly[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkAnomaly[]>('get_security_anomalies');
+    }
+    const res = await fetch('/api/network/security/anomalies');
+    if (!res.ok) throw new Error(`Failed to fetch network anomalies: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async clearSecurityHistory(): Promise<SecurityOverview> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecurityOverview>('clear_security_history');
+    }
+    const res = await fetch('/api/network/security/history', { method: 'DELETE' });
+    if (!res.ok) throw new Error(`Failed to clear security history: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async exportSecurityAlerts(
+    format: 'csv' | 'json',
+    filePath?: string
+  ): Promise<SecurityExportResult> {
+    const cleanName =
+      (filePath && filePath.trim()) ||
+      `sysmon-security-alerts-${new Date().toISOString().replace(/[:.]/g, '-')}.${format}`;
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SecurityExportResult>('export_security_alerts', {
+        filePath: cleanName,
+        format,
+      });
+    }
+    if (filePath && (filePath.includes('/') || filePath.includes('\\'))) {
+      const res = await fetch('/api/network/security/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format, filePath: cleanName }),
+      });
+      return await res.json();
+    }
+    const res = await fetch(`/api/network/security/export?format=${encodeURIComponent(format)}`);
+    if (!res.ok) throw new Error(`Failed to export security alerts: ${res.statusText}`);
+    const count = Number(res.headers.get('X-Export-Count') || '0');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = cleanName.endsWith(`.${format}`) ? cleanName : `${cleanName}.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return {
+      success: true,
+      format,
+      path: a.download,
+      recordsExported: count,
+      bytesWritten: blob.size,
+      error: null,
+    };
   }
 
   async pingTarget(target: string, port?: number): Promise<PingResult> {
