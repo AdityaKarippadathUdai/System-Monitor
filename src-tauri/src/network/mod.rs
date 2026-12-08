@@ -9,6 +9,7 @@ pub mod models;
 pub mod packet_monitor;
 pub mod processes;
 pub mod security;
+pub mod speed_test;
 pub mod statistics;
 pub mod traffic;
 pub mod wifi;

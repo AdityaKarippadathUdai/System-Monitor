@@ -154,6 +154,7 @@ export type {
 } from './dns';
 
 export * from './security';
+export * from './speed-test';
 
 export type NetworkInterfaceType = 'wifi' | 'ethernet' | 'vpn' | 'virtual' | 'loopback';
 

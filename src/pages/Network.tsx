@@ -14,6 +14,8 @@ import {
   Radio,
   Wifi,
   Globe,
+  Shield,
+  Gauge,
 } from 'lucide-react';
 import { useNetworkStore } from '../stores/network-store';
 import { useApplicationNetworkStore } from '../stores/application-network-store';
@@ -21,6 +23,8 @@ import { useConnectionStore } from '../stores/connection-store';
 import { usePacketStore } from '../stores/packet-store';
 import { useWifiStore } from '../stores/wifi-store';
 import { useDnsStore } from '../stores/dns-store';
+import { useSecurityStore } from '../stores/security-store';
+import { useSpeedTestStore } from '../stores/speed-test-store';
 import { systemMonitorService } from '../services/systemMonitor';
 import { NetworkOverviewCards } from '../components/network/NetworkOverviewCards';
 import { NetworkTrafficChart } from '../components/network/NetworkTrafficChart';
@@ -36,6 +40,8 @@ import { NetworkConnections } from '../components/network/connections/NetworkCon
 import { PacketMonitorPage } from '../components/network/packets/PacketMonitorPage';
 import { WifiAnalyzerPage } from '../components/network/wifi/WifiAnalyzerPage';
 import { DnsMonitorPage } from '../components/network/dns/DnsMonitorPage';
+import { SecurityPage } from '../components/network/security/SecurityPage';
+import { SpeedTestPage } from '../components/network/speed-test/SpeedTestPage';
 
 const INTERVAL_OPTIONS = [
   { label: '500 ms', value: 500 },
@@ -146,6 +152,35 @@ export const NetworkPage: React.FC = () => {
     applyDiagnosticReport: applyDnsDiagnosticReport,
     setError: setDnsError,
   } = useDnsStore();
+
+  const {
+    overview: securityOverview,
+    initialize: initializeSecurity,
+    refreshAll: refreshSecurityAll,
+    applyOverviewUpdate: applySecurityOverview,
+    applyStatusUpdate: applySecurityStatus,
+    applyStatisticsUpdate: applySecurityStats,
+    applyAlertCreated: applySecurityAlertCreated,
+    applyAlertUpdated: applySecurityAlertUpdated,
+    applyEventsStream: applySecurityEventsStream,
+    dispatchNotification: dispatchSecurityNotification,
+  } = useSecurityStore();
+
+  const {
+    dashboard: speedDashboard,
+    isTesting: isSpeedTesting,
+    initialize: initializeSpeedTest,
+    refreshDashboard: refreshSpeedDashboard,
+    refreshProgress: refreshSpeedProgress,
+    refreshPacketLossStatus: refreshLossStatus,
+    applyProgressUpdate: applySpeedProgress,
+    applyCompletedResult: applySpeedCompleted,
+    applyErrorMessage: applySpeedError,
+    applyLatencySample: applyQualityLatencySample,
+    applyStabilityUpdate: applyQualityStabilityUpdate,
+    applyPacketLossUpdate: applyQualityPacketLossUpdate,
+    handleNotificationDispatch: handleQualityNotificationDispatch,
+  } = useSpeedTestStore();
 
   useEffect(() => {
     let unlistenNet: (() => void) | null = null;
@@ -476,6 +511,184 @@ export const NetworkPage: React.FC = () => {
     setDnsError,
   ]);
 
+  // Phase 7: Network Security Monitor streaming (Tauri) / polling (Express)
+  useEffect(() => {
+    const secEnabled = Boolean(securityOverview?.status?.enabled);
+    if (activeTab !== 'security' && !secEnabled) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenOverview: (() => void) | null = null;
+    let unlistenStatus: (() => void) | null = null;
+    let unlistenStats: (() => void) | null = null;
+    let unlistenCreated: (() => void) | null = null;
+    let unlistenUpdated: (() => void) | null = null;
+    let unlistenEvents: (() => void) | null = null;
+    let unlistenNotif: (() => void) | null = null;
+    let secPollTimer: number | null = null;
+
+    const attachSecurity = async () => {
+      if (!useSecurityStore.getState().overview) {
+        await initializeSecurity();
+      } else {
+        await refreshSecurityAll();
+      }
+      if (cancelled) return;
+
+      if (systemMonitorService.isTauriAvailable()) {
+        unlistenOverview = await systemMonitorService.subscribeToSecurityOverviewStream((ov) => {
+          if (!cancelled) applySecurityOverview(ov);
+        });
+        unlistenStatus = await systemMonitorService.subscribeToSecurityMonitorStatus((st) => {
+          if (!cancelled) applySecurityStatus(st);
+        });
+        unlistenStats = await systemMonitorService.subscribeToSecurityStatisticsStream((stats) => {
+          if (!cancelled) applySecurityStats(stats);
+        });
+        unlistenCreated = await systemMonitorService.subscribeToSecurityAlertCreated((alert) => {
+          if (!cancelled) applySecurityAlertCreated(alert);
+        });
+        unlistenUpdated = await systemMonitorService.subscribeToSecurityAlertUpdated((alert) => {
+          if (!cancelled) applySecurityAlertUpdated(alert);
+        });
+        unlistenEvents = await systemMonitorService.subscribeToSecurityEventStream((evts) => {
+          if (!cancelled) applySecurityEventsStream(evts);
+        });
+        unlistenNotif = await systemMonitorService.subscribeToSecurityNotificationDispatch((n) => {
+          if (!cancelled) dispatchSecurityNotification(n);
+        });
+      } else {
+        secPollTimer = window.setInterval(() => {
+          if (
+            !cancelled &&
+            (useSecurityStore.getState().overview?.status?.enabled || activeTab === 'security')
+          ) {
+            void refreshSecurityAll();
+          }
+        }, activeTab === 'security' ? 2500 : 5000);
+      }
+    };
+
+    void attachSecurity();
+
+    return () => {
+      cancelled = true;
+      if (unlistenOverview) unlistenOverview();
+      if (unlistenStatus) unlistenStatus();
+      if (unlistenStats) unlistenStats();
+      if (unlistenCreated) unlistenCreated();
+      if (unlistenUpdated) unlistenUpdated();
+      if (unlistenEvents) unlistenEvents();
+      if (unlistenNotif) unlistenNotif();
+      if (secPollTimer !== null) window.clearInterval(secPollTimer);
+    };
+  }, [
+    activeTab,
+    securityOverview?.status?.enabled,
+    initializeSecurity,
+    refreshSecurityAll,
+    applySecurityOverview,
+    applySecurityStatus,
+    applySecurityStats,
+    applySecurityAlertCreated,
+    applySecurityAlertUpdated,
+    applySecurityEventsStream,
+    dispatchSecurityNotification,
+  ]);
+
+  // Phase 8: Network Speed & Quality streaming (Tauri) / polling (Express)
+  useEffect(() => {
+    const bgEnabled = Boolean(speedDashboard?.settings?.monitoringEnabled);
+    const lossRunning = Boolean(speedDashboard?.packetLoss?.running);
+    if (activeTab !== 'speed-test' && !isSpeedTesting && !lossRunning && !bgEnabled) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenProgress: (() => void) | null = null;
+    let unlistenCompleted: (() => void) | null = null;
+    let unlistenErr: (() => void) | null = null;
+    let unlistenLatency: (() => void) | null = null;
+    let unlistenStability: (() => void) | null = null;
+    let unlistenLoss: (() => void) | null = null;
+    let unlistenNotif: (() => void) | null = null;
+    let speedTimer: number | null = null;
+
+    const attachSpeedQuality = async () => {
+      if (!useSpeedTestStore.getState().dashboard) {
+        await initializeSpeedTest();
+      }
+      if (cancelled) return;
+
+      if (systemMonitorService.isTauriAvailable()) {
+        unlistenProgress = await systemMonitorService.subscribeToSpeedTestProgress((p) => {
+          if (!cancelled) applySpeedProgress(p);
+        });
+        unlistenCompleted = await systemMonitorService.subscribeToSpeedTestCompleted((res) => {
+          if (!cancelled) applySpeedCompleted(res);
+        });
+        unlistenErr = await systemMonitorService.subscribeToSpeedTestError((msg) => {
+          if (!cancelled) applySpeedError(msg);
+        });
+        unlistenLatency = await systemMonitorService.subscribeToQualityLatencySample((s) => {
+          if (!cancelled) applyQualityLatencySample(s);
+        });
+        unlistenStability = await systemMonitorService.subscribeToQualityStabilityStatus((st) => {
+          if (!cancelled) applyQualityStabilityUpdate(st);
+        });
+        unlistenLoss = await systemMonitorService.subscribeToQualityPacketLossUpdate((pl) => {
+          if (!cancelled) applyQualityPacketLossUpdate(pl);
+        });
+        unlistenNotif = await systemMonitorService.subscribeToQualityNotificationDispatch((n) => {
+          if (!cancelled) handleQualityNotificationDispatch(n);
+        });
+      } else {
+        const pollMs = isSpeedTesting ? 300 : lossRunning ? 1000 : 3000;
+        speedTimer = window.setInterval(() => {
+          if (cancelled) return;
+          if (isSpeedTesting) {
+            void refreshSpeedProgress();
+          } else if (lossRunning) {
+            void refreshLossStatus();
+          } else if (activeTab === 'speed-test' || bgEnabled) {
+            void refreshSpeedDashboard();
+          }
+        }, pollMs);
+      }
+    };
+
+    void attachSpeedQuality();
+
+    return () => {
+      cancelled = true;
+      if (unlistenProgress) unlistenProgress();
+      if (unlistenCompleted) unlistenCompleted();
+      if (unlistenErr) unlistenErr();
+      if (unlistenLatency) unlistenLatency();
+      if (unlistenStability) unlistenStability();
+      if (unlistenLoss) unlistenLoss();
+      if (unlistenNotif) unlistenNotif();
+      if (speedTimer !== null) window.clearInterval(speedTimer);
+    };
+  }, [
+    activeTab,
+    isSpeedTesting,
+    speedDashboard?.packetLoss?.running,
+    speedDashboard?.settings?.monitoringEnabled,
+    initializeSpeedTest,
+    refreshSpeedDashboard,
+    refreshSpeedProgress,
+    refreshLossStatus,
+    applySpeedProgress,
+    applySpeedCompleted,
+    applySpeedError,
+    applyQualityLatencySample,
+    applyQualityStabilityUpdate,
+    applyQualityPacketLossUpdate,
+    handleQualityNotificationDispatch,
+  ]);
+
   const lastUpdatedText = lastUpdated
     ? new Date(lastUpdated).toLocaleTimeString([], {
         hour12: false,
@@ -632,6 +845,45 @@ export const NetworkPage: React.FC = () => {
                     : ''}
                 </span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('security');
+                  if (selectedPid !== null) void selectApplication(null);
+                  if (inspectedInterfaceName !== null) void inspectInterface(null);
+                  if (selectedConnectionId !== null) void selectConnection(null);
+                }}
+                className={`px-2.5 py-1 text-[11px] font-mono-num rounded inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'security'
+                    ? 'bg-[#162230] text-cyan-300 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Shield className="w-3 h-3" />
+                <span>
+                  Security
+                  {securityOverview && securityOverview.statistics.activeAlerts > 0
+                    ? ` (${securityOverview.statistics.activeAlerts})`
+                    : ''}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('speed-test');
+                  if (selectedPid !== null) void selectApplication(null);
+                  if (inspectedInterfaceName !== null) void inspectInterface(null);
+                  if (selectedConnectionId !== null) void selectConnection(null);
+                }}
+                className={`px-2.5 py-1 text-[11px] font-mono-num rounded inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'speed-test'
+                    ? 'bg-[#162230] text-cyan-300 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Gauge className="w-3 h-3" />
+                <span>Speed &amp; Quality</span>
+              </button>
             </div>
 
           {/* Interface Quick Selector */}
@@ -731,6 +983,12 @@ export const NetworkPage: React.FC = () => {
               if (activeTab === 'dns') {
                 void refreshDnsPassive();
               }
+              if (activeTab === 'security') {
+                void refreshSecurityAll();
+              }
+              if (activeTab === 'speed-test') {
+                void refreshSpeedDashboard();
+              }
             }}
             className="px-2.5 py-1.5 rounded bg-[#101720] hover:bg-[#16202C] border border-[#1A2633] text-xs font-mono-num text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
@@ -818,6 +1076,12 @@ export const NetworkPage: React.FC = () => {
       ) : activeTab === 'dns' ? (
         /* Phase 6: Dedicated DNS Monitor Tab */
         <DnsMonitorPage />
+      ) : activeTab === 'security' ? (
+        /* Phase 7: Dedicated Network Security Monitor Tab */
+        <SecurityPage />
+      ) : activeTab === 'speed-test' ? (
+        /* Phase 8: Dedicated Network Speed & Quality Tab */
+        <SpeedTestPage />
       ) : (
         overview && (
           <>

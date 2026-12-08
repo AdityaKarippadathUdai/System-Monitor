@@ -55,7 +55,7 @@ function saveAlertConfig(config: ApplicationAlertConfig) {
 }
 
 interface ApplicationNetworkStoreState {
-  activeTab: 'overview' | 'applications' | 'connections' | 'packets' | 'wifi' | 'dns';
+  activeTab: 'overview' | 'applications' | 'connections' | 'packets' | 'wifi' | 'dns' | 'security' | 'speed-test';
   searchQuery: string;
   statusFilter: AppUsageStatusFilter;
   sortField: AppUsageSortField;
@@ -71,7 +71,7 @@ interface ApplicationNetworkStoreState {
   alerts: ApplicationAlertEvent[];
   showAlertsPanel: boolean;
 
-  setActiveTab: (tab: 'overview' | 'applications' | 'connections' | 'packets' | 'wifi' | 'dns') => void;
+  setActiveTab: (tab: 'overview' | 'applications' | 'connections' | 'packets' | 'wifi' | 'dns' | 'security' | 'speed-test') => void;
   setSearchQuery: (query: string) => void;
   setStatusFilter: (filter: AppUsageStatusFilter) => void;
   setSort: (field: AppUsageSortField) => void;

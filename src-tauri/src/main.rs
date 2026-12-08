@@ -51,6 +51,13 @@ use network::security::models::{
     SecurityEvent, SecurityEventFilter, SecurityExportResult, SecurityMonitoringStatus,
     SecurityOverview, SecurityRuleConfig, SecuritySettings, SecurityStatistics,
 };
+use network::speed_test::models::{
+    JitterMeasurement, LatencyMeasurement, LatencyMethod, LatencyStatistics,
+    NetworkMonitoringSettings, NetworkQualityDashboard, NetworkQualityHistory,
+    NetworkStabilityStatus, NewSpeedTestServerInput, PacketLossMeasurement,
+    PacketLossSessionConfig, SpeedTestConfig, SpeedTestExportResult, SpeedTestProgress,
+    SpeedTestResult, SpeedTestServer,
+};
 use shortcuts::GlobalShortcutManager;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -1184,6 +1191,232 @@ async fn export_security_alerts(
 }
 
 #[tauri::command]
+async fn get_network_quality_dashboard(
+    window: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<NetworkQualityDashboard, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_network_quality_dashboard(window))
+        .await
+        .map_err(|e| format!("Failed to load network quality dashboard: {}", e))
+}
+
+#[tauri::command]
+async fn start_network_speed_test(
+    app: AppHandle,
+    config: Option<SpeedTestConfig>,
+    state: State<'_, AppState>,
+) -> Result<SpeedTestResult, String> {
+    let engine = state.engine.clone();
+    let cfg = config.unwrap_or_default();
+    let active_iface = tokio::task::spawn_blocking({
+        let e = engine.clone();
+        move || Some(e.collect_speed_test_context().3)
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let st_engine = engine.speed_test.clone();
+    let progress_app = app.clone();
+    let progress_engine = engine.speed_test.clone();
+    let stop_reporter = Arc::new(AtomicBool::new(false));
+    let stop_flag = stop_reporter.clone();
+
+    let reporter_handle = tauri::async_runtime::spawn(async move {
+        while !stop_flag.load(Ordering::Relaxed) {
+            let p = progress_engine.get_progress();
+            let _ = progress_app.emit("speed_test_progress", &p);
+            tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
+        }
+    });
+
+    let res = st_engine.run_speed_test(cfg, active_iface).await;
+    stop_reporter.store(true, Ordering::Relaxed);
+    let _ = reporter_handle.await;
+
+    let final_progress = engine.get_speed_test_progress();
+    let _ = app.emit("speed_test_progress", &final_progress);
+
+    match res {
+        Ok(result) => {
+            let _ = app.emit("speed_test_completed", &result);
+            Ok(result)
+        }
+        Err(err) => {
+            let _ = app.emit("speed_test_error", &err);
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+fn cancel_network_speed_test(app: AppHandle, state: State<'_, AppState>) -> SpeedTestProgress {
+    let p = state.engine.cancel_speed_test();
+    let _ = app.emit("speed_test_progress", &p);
+    p
+}
+
+#[tauri::command]
+fn get_speed_test_progress(state: State<'_, AppState>) -> SpeedTestProgress {
+    state.engine.get_speed_test_progress()
+}
+
+#[tauri::command]
+async fn refresh_speed_test_servers(
+    state: State<'_, AppState>,
+) -> Result<Vec<SpeedTestServer>, String> {
+    Ok(state.engine.speed_test.refresh_servers(3000).await)
+}
+
+#[tauri::command]
+fn add_speed_test_server(
+    input: NewSpeedTestServerInput,
+    state: State<'_, AppState>,
+) -> Result<Vec<SpeedTestServer>, String> {
+    state.engine.add_speed_test_server(input)
+}
+
+#[tauri::command]
+fn remove_speed_test_server(
+    server_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<SpeedTestServer>, String> {
+    state.engine.remove_speed_test_server(server_id)
+}
+
+#[tauri::command]
+fn select_speed_test_server(
+    server_id: String,
+    state: State<'_, AppState>,
+) -> Result<SpeedTestServer, String> {
+    state.engine.select_speed_test_server(server_id)
+}
+
+#[tauri::command]
+async fn measure_latency_now(
+    app: AppHandle,
+    host: String,
+    port: Option<u16>,
+    method: Option<LatencyMethod>,
+    http_url: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<LatencyMeasurement, String> {
+    let m = state
+        .engine
+        .measure_single_latency_target(
+            host,
+            port,
+            method.unwrap_or(LatencyMethod::Tcp),
+            http_url,
+        )
+        .await?;
+    let _ = app.emit("quality_latency_sample", &m);
+    Ok(m)
+}
+
+#[tauri::command]
+async fn get_latency_statistics(
+    window: Option<String>,
+    target_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<LatencyStatistics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_latency_statistics(window, target_id))
+        .await
+        .map_err(|e| format!("Failed to read latency statistics: {}", e))
+}
+
+#[tauri::command]
+async fn get_jitter_metrics(
+    window: Option<String>,
+    target_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<JitterMeasurement, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_jitter_metrics(window, target_id))
+        .await
+        .map_err(|e| format!("Failed to compute jitter metrics: {}", e))
+}
+
+#[tauri::command]
+fn start_packet_loss_monitor(
+    app: AppHandle,
+    config: PacketLossSessionConfig,
+    state: State<'_, AppState>,
+) -> Result<PacketLossMeasurement, String> {
+    let res = state.engine.start_packet_loss_monitor(config)?;
+    let _ = app.emit("quality_packet_loss_update", &res);
+    Ok(res)
+}
+
+#[tauri::command]
+fn stop_packet_loss_monitor(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> PacketLossMeasurement {
+    let res = state.engine.stop_packet_loss_monitor();
+    let _ = app.emit("quality_packet_loss_update", &res);
+    res
+}
+
+#[tauri::command]
+fn get_packet_loss_status(state: State<'_, AppState>) -> PacketLossMeasurement {
+    state.engine.get_packet_loss_status()
+}
+
+#[tauri::command]
+fn get_network_stability_status(state: State<'_, AppState>) -> NetworkStabilityStatus {
+    state.engine.get_network_stability_status()
+}
+
+#[tauri::command]
+async fn get_network_quality_history(
+    period: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<NetworkQualityHistory, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_network_quality_history(period))
+        .await
+        .map_err(|e| format!("Failed to load network quality history: {}", e))
+}
+
+#[tauri::command]
+fn get_network_quality_settings(state: State<'_, AppState>) -> NetworkMonitoringSettings {
+    state.engine.get_network_quality_settings()
+}
+
+#[tauri::command]
+fn update_network_quality_settings(
+    settings: NetworkMonitoringSettings,
+    state: State<'_, AppState>,
+) -> NetworkMonitoringSettings {
+    state.engine.update_network_quality_settings(settings)
+}
+
+#[tauri::command]
+async fn clear_network_quality_history(
+    state: State<'_, AppState>,
+) -> Result<NetworkQualityHistory, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.clear_network_quality_history())
+        .await
+        .map_err(|e| format!("Failed to clear network quality history: {}", e))
+}
+
+#[tauri::command]
+async fn export_network_quality_history(
+    file_path: String,
+    format: String,
+    state: State<'_, AppState>,
+) -> Result<SpeedTestExportResult, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.export_network_quality_history(file_path, format))
+        .await
+        .map_err(|e| format!("Failed to export network quality history: {}", e))
+}
+
+#[tauri::command]
 async fn get_desktop_state(state: State<'_, AppState>) -> Result<DesktopTelemetryPayload, String> {
     let engine = state.engine.clone();
     let desktop = state.desktop.clone();
@@ -1864,6 +2097,39 @@ fn main() {
                         }
                     }
                 });
+
+                // Lightweight background Network Quality & Stability probe scheduler (never auto-runs full speed tests)
+                let q_app_handle = app.handle().clone();
+                let q_engine = engine.clone();
+                let q_shutdown = shutdown.clone();
+                tauri::async_runtime::spawn(async move {
+                    while !q_shutdown.load(Ordering::Relaxed) {
+                        let settings = q_engine.get_network_quality_settings();
+                        if !settings.monitoring_enabled {
+                            tokio::time::sleep(tokio::time::Duration::from_millis(1000)).await;
+                            continue;
+                        }
+                        let sleep_secs = settings.probe_interval_secs.clamp(2, 300);
+                        tokio::time::sleep(tokio::time::Duration::from_secs(sleep_secs)).await;
+                        if q_shutdown.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if !q_engine.get_network_quality_settings().monitoring_enabled {
+                            continue;
+                        }
+                        let (samples, notifs) = q_engine.run_quality_probe_tick().await;
+                        for s in &samples {
+                            let _ = q_app_handle.emit("quality_latency_sample", s);
+                        }
+                        for n in &notifs {
+                            let _ = q_app_handle.emit("quality_notification_dispatch", n);
+                        }
+                        let stab = q_engine.get_network_stability_status();
+                        let _ = q_app_handle.emit("quality_stability_status", &stab);
+                        let pkt = q_engine.get_packet_loss_status();
+                        let _ = q_app_handle.emit("quality_packet_loss_update", &pkt);
+                    }
+                });
             }
 
             Ok(())
@@ -1972,6 +2238,26 @@ fn main() {
             get_security_anomalies,
             clear_security_history,
             export_security_alerts,
+            get_network_quality_dashboard,
+            start_network_speed_test,
+            cancel_network_speed_test,
+            get_speed_test_progress,
+            refresh_speed_test_servers,
+            add_speed_test_server,
+            remove_speed_test_server,
+            select_speed_test_server,
+            measure_latency_now,
+            get_latency_statistics,
+            get_jitter_metrics,
+            start_packet_loss_monitor,
+            stop_packet_loss_monitor,
+            get_packet_loss_status,
+            get_network_stability_status,
+            get_network_quality_history,
+            get_network_quality_settings,
+            update_network_quality_settings,
+            clear_network_quality_history,
+            export_network_quality_history,
             get_desktop_state,
             get_desktop_config,
             update_desktop_config,
@@ -2006,6 +2292,8 @@ fn main() {
                 state.force_quit.store(true, Ordering::SeqCst);
                 state.shutdown.store(true, Ordering::SeqCst);
                 state.shortcuts.shutdown();
+                let _ = state.engine.cancel_speed_test();
+                let _ = state.engine.stop_packet_loss_monitor();
                 let _ = state.engine.stop_dns_monitoring();
                 let _ = state.engine.stop_packet_capture();
                 state.engine.flush_network_history();
@@ -2016,6 +2304,8 @@ fn main() {
                 state.force_quit.store(true, Ordering::SeqCst);
                 state.shutdown.store(true, Ordering::SeqCst);
                 state.shortcuts.shutdown();
+                let _ = state.engine.cancel_speed_test();
+                let _ = state.engine.stop_packet_loss_monitor();
                 let _ = state.engine.stop_dns_monitoring();
                 let _ = state.engine.stop_packet_capture();
                 state.engine.flush_network_history();

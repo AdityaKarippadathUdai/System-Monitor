@@ -10,11 +10,56 @@ import { hostNetworkMonitor } from './server-network';
 import { HostPacketMonitor } from './server-packet';
 import { buildSecurityGuide, hostWifiMonitor } from './server-wifi';
 import { hostDnsMonitor } from './server-dns';
+import { hostSecurityMonitor, type HostSecurityEvaluationInput } from './server-security';
+import { hostSpeedTestMonitor } from './server-speed-test';
 
 const app = express();
 const PORT = 3000;
 const hostPacketMonitor = new HostPacketMonitor();
 hostDnsMonitor.attachPacketMonitor(hostPacketMonitor);
+
+async function collectHostQualityContext() {
+  const overview = await hostNetworkMonitor.getNetworkOverview();
+  const ifaces = overview.interfaces as any[];
+  const dnsServersCfg = await hostDnsMonitor.getServerConfiguration(ifaces).catch(() => ({ servers: [] }));
+  const dnsServers = Array.isArray(dnsServersCfg?.servers)
+    ? dnsServersCfg.servers.map((s: any) => String(s.ipAddress || '')).filter(Boolean)
+    : [];
+  return {
+    interfaces: ifaces,
+    dnsServers,
+    connectionStatus: String(overview.connectionStatus || 'Unknown'),
+    activeInterface: String(overview.activeInterface || 'auto'),
+  };
+}
+
+hostSpeedTestMonitor.syncScheduler(collectHostQualityContext);
+
+async function collectHostSecurityInput(): Promise<HostSecurityEvaluationInput> {
+  const [overview, sockData] = await Promise.all([
+    hostNetworkMonitor.getNetworkOverview(),
+    hostNetworkMonitor.collectSocketsAndProcesses(),
+  ]);
+  const ifaces = overview.interfaces as any[];
+  const [dnsStatus, dnsServers] = await Promise.all([
+    hostDnsMonitor.getStatus(ifaces),
+    hostDnsMonitor.getServerConfiguration(ifaces),
+  ]);
+  const dnsTransactions = hostDnsMonitor.getQueries({ limit: 500 });
+  const connPayload = await hostNetworkMonitor.getConnectionsStreamPayload().catch(() => null);
+  return {
+    overview: overview as any,
+    processes: sockData.processes as any,
+    connections: sockData.connections as any,
+    newConnectionEvents: (connPayload?.newEvents || []) as any,
+    dnsStatus,
+    dnsServers,
+    dnsTransactions,
+    packetStatus: hostPacketMonitor.getStatus(),
+    packetPermissions: hostPacketMonitor.getPermissions(),
+    nowMs: Date.now(),
+  };
+}
 
 app.use(express.json());
 
@@ -1262,6 +1307,437 @@ app.get('/api/network/dns/cache', async (_req, res) => {
   }
 });
 
+// Phase 7: Network Security Monitor API endpoints (static routes precede parameterized /:id)
+app.get('/api/network/security/overview', async (_req, res) => {
+  try {
+    const input = await collectHostSecurityInput();
+    const payload = hostSecurityMonitor.evaluateTick(input);
+    res.json(payload.overview);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to read security overview' });
+  }
+});
+
+app.get('/api/network/security/status', async (_req, res) => {
+  try {
+    const input = await collectHostSecurityInput();
+    res.json(hostSecurityMonitor.getOverview(input).status);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to read security status' });
+  }
+});
+
+app.get('/api/network/security/statistics', async (_req, res) => {
+  try {
+    const input = await collectHostSecurityInput();
+    res.json(hostSecurityMonitor.getOverview(input).statistics);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to read security statistics' });
+  }
+});
+
+app.get('/api/network/security/alerts', (req, res) => {
+  res.json(
+    hostSecurityMonitor.getAlerts({
+      search: req.query.search ? String(req.query.search) : undefined,
+      severity: req.query.severity ? String(req.query.severity) : undefined,
+      category: req.query.category ? String(req.query.category) : undefined,
+      status: req.query.status ? String(req.query.status) : undefined,
+      sourceModule: req.query.sourceModule ? String(req.query.sourceModule) : undefined,
+      limit: req.query.limit != null ? Number(req.query.limit) : undefined,
+    })
+  );
+});
+
+app.get('/api/network/security/alerts/:id', (req, res) => {
+  const details = hostSecurityMonitor.getAlertDetails(String(req.params.id || ''));
+  if (!details) return res.status(404).json({ error: 'Security alert not found' });
+  res.json(details);
+});
+
+app.post('/api/network/security/alerts/:id/status', (req, res) => {
+  try {
+    const status = String(req.body?.status || '');
+    const reason = req.body?.reason != null ? String(req.body.reason) : null;
+    res.json(hostSecurityMonitor.updateAlertStatus(String(req.params.id || ''), status, reason));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to update security alert status' });
+  }
+});
+
+app.post('/api/network/security/alerts/:id/notes', (req, res) => {
+  try {
+    const note = String(req.body?.note || '');
+    res.json(hostSecurityMonitor.addAlertNote(String(req.params.id || ''), note));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to add investigation note' });
+  }
+});
+
+app.get('/api/network/security/events', (req, res) => {
+  res.json(
+    hostSecurityMonitor.getEvents({
+      search: req.query.search ? String(req.query.search) : undefined,
+      severity: req.query.severity ? String(req.query.severity) : undefined,
+      category: req.query.category ? String(req.query.category) : undefined,
+      timeRange: req.query.timeRange ? String(req.query.timeRange) : undefined,
+      limit: req.query.limit != null ? Number(req.query.limit) : undefined,
+    })
+  );
+});
+
+app.get('/api/network/security/rules', (_req, res) => {
+  res.json(hostSecurityMonitor.getRules());
+});
+
+app.post('/api/network/security/rules', (req, res) => {
+  try {
+    res.json(hostSecurityMonitor.updateRule(req.body));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to update security rule' });
+  }
+});
+
+app.get('/api/network/security/settings', (_req, res) => {
+  res.json(hostSecurityMonitor.getSettings());
+});
+
+app.post('/api/network/security/settings', (req, res) => {
+  try {
+    res.json(hostSecurityMonitor.updateSettings(req.body));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to save security settings' });
+  }
+});
+
+app.post('/api/network/security/toggle', async (req, res) => {
+  try {
+    const input = await collectHostSecurityInput();
+    res.json(hostSecurityMonitor.setMonitoringEnabled(Boolean(req.body?.enabled), input));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to toggle security monitoring' });
+  }
+});
+
+app.get('/api/network/security/allowlist', (_req, res) => {
+  res.json(hostSecurityMonitor.getAllowlist());
+});
+
+app.post('/api/network/security/allowlist', (req, res) => {
+  try {
+    res.status(201).json(hostSecurityMonitor.addAllowlistRule(req.body));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to add allowlist rule' });
+  }
+});
+
+app.delete('/api/network/security/allowlist/:id', (req, res) => {
+  const removed = hostSecurityMonitor.removeAllowlistRule(String(req.params.id || ''));
+  res.json({ removed });
+});
+
+app.post('/api/network/security/allowlist/:id/toggle', (req, res) => {
+  const rule = hostSecurityMonitor.toggleAllowlistRule(
+    String(req.params.id || ''),
+    Boolean(req.body?.enabled)
+  );
+  if (!rule) return res.status(404).json({ error: 'Allowlist rule not found' });
+  res.json(rule);
+});
+
+app.get('/api/network/security/ports', (_req, res) => {
+  res.json(hostSecurityMonitor.getListeningPortsSnapshot());
+});
+
+app.post('/api/network/security/ports/classify', (req, res) => {
+  try {
+    const portKey = String(req.body?.portKey || '');
+    const classification = req.body?.classification;
+    res.json(hostSecurityMonitor.classifyListeningPort(portKey, classification));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to classify listening port' });
+  }
+});
+
+app.get('/api/network/security/endpoints', (_req, res) => {
+  res.json(hostSecurityMonitor.getEndpoints());
+});
+
+app.get('/api/network/security/endpoints/:id', (req, res) => {
+  const details = hostSecurityMonitor.getEndpointDetails(String(req.params.id || ''));
+  if (!details) return res.status(404).json({ error: 'Monitored endpoint not found' });
+  res.json(details);
+});
+
+app.get('/api/network/security/baseline', (_req, res) => {
+  res.json(hostSecurityMonitor.getBaseline());
+});
+
+app.post('/api/network/security/baseline/reset', (_req, res) => {
+  res.json(hostSecurityMonitor.resetBaseline());
+});
+
+app.get('/api/network/security/anomalies', (_req, res) => {
+  res.json(hostSecurityMonitor.getAnomalies());
+});
+
+app.delete('/api/network/security/history', async (_req, res) => {
+  try {
+    const input = await collectHostSecurityInput();
+    res.json(hostSecurityMonitor.clearHistory(input));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to clear security history' });
+  }
+});
+
+app.get('/api/network/security/export', (req, res) => {
+  const fmt = String(req.query.format || 'csv').toLowerCase() === 'json' ? 'json' : 'csv';
+  const exported = hostSecurityMonitor.exportAlertsBuffer(fmt);
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  res.setHeader('Content-Type', exported.mime);
+  res.setHeader('Content-Disposition', `attachment; filename="sysmon-security-alerts-${ts}.${fmt}"`);
+  res.setHeader('X-Export-Count', String(exported.count));
+  res.send(exported.content);
+});
+
+app.post('/api/network/security/export', (req, res) => {
+  const fmt = String(req.body?.format || 'csv').toLowerCase() === 'json' ? 'json' : 'csv';
+  const filePath = String(req.body?.filePath || '');
+  res.json(hostSecurityMonitor.exportAlertsToFile(filePath, fmt));
+});
+
+// Phase 8: Network Speed & Quality Monitor API endpoints
+app.get('/api/network/speed-test/dashboard', async (req, res) => {
+  try {
+    const win = req.query.window ? String(req.query.window) : '15m';
+    const ctx = await collectHostQualityContext();
+    res.json(
+      hostSpeedTestMonitor.getDashboard(
+        ctx.interfaces,
+        ctx.dnsServers,
+        ctx.connectionStatus,
+        ctx.activeInterface,
+        win
+      )
+    );
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to read network quality dashboard' });
+  }
+});
+
+app.post('/api/network/speed-test/start', async (req, res) => {
+  try {
+    const ctx = await collectHostQualityContext();
+    const result = await hostSpeedTestMonitor.runSpeedTest(req.body || {}, ctx.activeInterface);
+    res.json(result);
+  } catch (err: any) {
+    const msg = String(err?.message || 'Speed test failed');
+    const statusCode = msg.toLowerCase().includes('already in progress') ? 409 : 400;
+    res.status(statusCode).json({ error: msg });
+  }
+});
+
+app.post('/api/network/speed-test/cancel', (_req, res) => {
+  res.json(hostSpeedTestMonitor.cancelSpeedTest());
+});
+
+app.get('/api/network/speed-test/progress', (_req, res) => {
+  res.json(hostSpeedTestMonitor.getProgress());
+});
+
+app.get('/api/network/speed-test/servers', async (_req, res) => {
+  try {
+    const ctx = await collectHostQualityContext();
+    res.json(
+      hostSpeedTestMonitor.getDashboard(
+        ctx.interfaces,
+        ctx.dnsServers,
+        ctx.connectionStatus,
+        ctx.activeInterface,
+        '15m'
+      ).servers
+    );
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to list speed test servers' });
+  }
+});
+
+app.post('/api/network/speed-test/servers/refresh', async (_req, res) => {
+  try {
+    res.json(await hostSpeedTestMonitor.refreshServers());
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to refresh speed test servers' });
+  }
+});
+
+app.post('/api/network/speed-test/servers', (req, res) => {
+  try {
+    res.status(201).json(hostSpeedTestMonitor.addCustomServer(req.body || {}));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to add custom speed test server' });
+  }
+});
+
+app.delete('/api/network/speed-test/servers/:id', (req, res) => {
+  try {
+    res.json(hostSpeedTestMonitor.removeCustomServer(String(req.params.id || '')));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to delete speed test server' });
+  }
+});
+
+app.post('/api/network/speed-test/servers/:id/select', (req, res) => {
+  try {
+    res.json(hostSpeedTestMonitor.selectServer(String(req.params.id || '')));
+  } catch (err: any) {
+    res.status(404).json({ error: err.message || 'Speed test server not found' });
+  }
+});
+
+app.post('/api/network/speed-test/latency/measure', async (req, res) => {
+  try {
+    const host = String(req.body?.host || '');
+    const port = req.body?.port != null ? Number(req.body.port) : null;
+    const method = (req.body?.method || 'tcp') as any;
+    const httpUrl = req.body?.httpUrl ? String(req.body.httpUrl) : null;
+    res.json(await hostSpeedTestMonitor.measureSingleNow(host, port, method, httpUrl));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Latency measurement failed' });
+  }
+});
+
+app.get('/api/network/speed-test/latency/statistics', (req, res) => {
+  const win = req.query.window ? String(req.query.window) : '15m';
+  const targetId = req.query.targetId ? String(req.query.targetId) : null;
+  res.json(hostSpeedTestMonitor.getLatencyStatistics(win, targetId));
+});
+
+app.get('/api/network/speed-test/jitter', (req, res) => {
+  const win = req.query.window ? String(req.query.window) : '15m';
+  const targetId = req.query.targetId ? String(req.query.targetId) : null;
+  res.json(hostSpeedTestMonitor.getJitterMetrics(win, targetId));
+});
+
+app.post('/api/network/speed-test/packet-loss/start', (req, res) => {
+  try {
+    res.json(hostSpeedTestMonitor.startPacketLossMonitor(req.body || {}));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to start packet loss monitor' });
+  }
+});
+
+app.post('/api/network/speed-test/packet-loss/stop', (_req, res) => {
+  res.json(hostSpeedTestMonitor.stopPacketLossMonitor());
+});
+
+app.get('/api/network/speed-test/packet-loss/status', (_req, res) => {
+  res.json(hostSpeedTestMonitor.getPacketLossStatus());
+});
+
+app.get('/api/network/speed-test/stability', (_req, res) => {
+  res.json(hostSpeedTestMonitor.getStabilityStatus());
+});
+
+app.get('/api/network/speed-test/history', (req, res) => {
+  const period = req.query.period ? String(req.query.period) : '24h';
+  res.json(hostSpeedTestMonitor.getHistory(period));
+});
+
+app.delete('/api/network/speed-test/history', (_req, res) => {
+  res.json(hostSpeedTestMonitor.clearHistory());
+});
+
+app.get('/api/network/speed-test/settings', (_req, res) => {
+  res.json(hostSpeedTestMonitor.getSettings());
+});
+
+app.post('/api/network/speed-test/settings', (req, res) => {
+  try {
+    res.json(hostSpeedTestMonitor.updateSettings(req.body || {}, collectHostQualityContext));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to update network quality settings' });
+  }
+});
+
+app.get('/api/network/speed-test/export', (req, res) => {
+  const fmt = String(req.query.format || 'csv').toLowerCase() === 'json' ? 'json' : 'csv';
+  const exported = hostSpeedTestMonitor.exportHistoryBuffer(fmt);
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  res.setHeader('Content-Type', exported.mime);
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="sysmon-speed-quality-${ts}.${fmt}"`
+  );
+  res.setHeader('X-Export-Count', String(exported.count));
+  res.send(exported.content);
+});
+
+app.post('/api/network/speed-test/export', (req, res) => {
+  const fmt = String(req.body?.format || 'csv').toLowerCase() === 'json' ? 'json' : 'csv';
+  const filePath = String(req.body?.filePath || '');
+  res.json(hostSpeedTestMonitor.exportHistoryToFile(filePath, fmt));
+});
+
+// Built-in local / self-hosted HTTP streaming endpoint for speed test verification
+const MOCK_SPEED_CHUNK = Buffer.alloc(64 * 1024, 0x55);
+
+app.get('/api/network/speed-test/mock-endpoint/ping', (_req, res) => {
+  res.status(200).type('text/plain').send('ok');
+});
+
+app.get('/api/network/speed-test/mock-endpoint/download', (req, res) => {
+  const requested = Number(req.query.bytes ?? 16 * 1024 * 1024);
+  const totalBytes = Number.isFinite(requested)
+    ? Math.max(0, Math.min(64 * 1024 * 1024, Math.floor(requested)))
+    : 16 * 1024 * 1024;
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Content-Length', String(totalBytes));
+  if (totalBytes === 0) {
+    res.end();
+    return;
+  }
+  let sent = 0;
+  let closed = false;
+  req.on('close', () => {
+    closed = true;
+  });
+  const pump = () => {
+    while (!closed && sent < totalBytes) {
+      const remaining = totalBytes - sent;
+      const slice =
+        remaining >= MOCK_SPEED_CHUNK.length
+          ? MOCK_SPEED_CHUNK
+          : MOCK_SPEED_CHUNK.subarray(0, remaining);
+      sent += slice.length;
+      const ok = res.write(slice);
+      if (!ok) {
+        res.once('drain', pump);
+        return;
+      }
+    }
+    if (!closed && sent >= totalBytes) {
+      res.end();
+    }
+  };
+  pump();
+});
+
+app.post('/api/network/speed-test/mock-endpoint/upload', (req, res) => {
+  let bytesReceived = 0;
+  req.on('data', (chunk: Buffer) => {
+    bytesReceived += chunk.length;
+  });
+  req.on('end', () => {
+    res.json({ bytesReceived });
+  });
+  req.on('error', (err) => {
+    if (!res.headersSent) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+});
+
 // Desktop Experience Host API endpoints (Web / Preview mode)
 const DESKTOP_CONFIG_FILE = path.join(os.tmpdir(), 'sysmon-pro-desktop-config.json');
 
@@ -1606,6 +2082,8 @@ async function startServer() {
 }
 
 const shutdownPacketCapture = () => {
+  hostSpeedTestMonitor.stopAll();
+  hostSecurityMonitor.flushToDisk(true);
   void hostDnsMonitor.stopMonitoring([]);
   hostPacketMonitor.stopCapture();
 };

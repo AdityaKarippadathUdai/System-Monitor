@@ -100,6 +100,25 @@ import type {
   SecuritySettings,
   SecurityStatistics,
 } from '../types/security';
+import type {
+  JitterMeasurement,
+  LatencyMeasurement,
+  LatencyMethod,
+  LatencyStatistics,
+  NetworkMonitoringSettings,
+  NetworkQualityDashboard,
+  NetworkQualityHistory,
+  NetworkStabilityStatus,
+  NewSpeedTestServerInput,
+  PacketLossMeasurement,
+  PacketLossSessionConfig,
+  QualityNotificationDispatch,
+  SpeedTestConfig,
+  SpeedTestExportResult,
+  SpeedTestProgress,
+  SpeedTestResult,
+  SpeedTestServer,
+} from '../types/speed-test';
 import { ProcessInfo } from '../types/process';
 import {
   isTauriEnvironment,
@@ -298,6 +317,43 @@ export interface ISystemMonitorService {
   getSecurityAnomalies(): Promise<NetworkAnomaly[]>;
   clearSecurityHistory(): Promise<SecurityOverview>;
   exportSecurityAlerts(format: 'csv' | 'json', filePath?: string): Promise<SecurityExportResult>;
+
+  // Phase 8 Network Speed & Quality APIs
+  subscribeToSpeedTestProgress(handler: (progress: SpeedTestProgress) => void): Promise<UnlistenFn>;
+  subscribeToSpeedTestCompleted(handler: (result: SpeedTestResult) => void): Promise<UnlistenFn>;
+  subscribeToSpeedTestError(handler: (error: string) => void): Promise<UnlistenFn>;
+  subscribeToQualityLatencySample(handler: (sample: LatencyMeasurement) => void): Promise<UnlistenFn>;
+  subscribeToQualityStabilityStatus(handler: (status: NetworkStabilityStatus) => void): Promise<UnlistenFn>;
+  subscribeToQualityPacketLossUpdate(handler: (loss: PacketLossMeasurement) => void): Promise<UnlistenFn>;
+  subscribeToQualityNotificationDispatch(handler: (notif: QualityNotificationDispatch) => void): Promise<UnlistenFn>;
+  getNetworkQualityDashboard(window?: string): Promise<NetworkQualityDashboard>;
+  startNetworkSpeedTest(config?: Partial<SpeedTestConfig>): Promise<SpeedTestResult>;
+  cancelNetworkSpeedTest(): Promise<SpeedTestProgress>;
+  getSpeedTestProgress(): Promise<SpeedTestProgress>;
+  refreshSpeedTestServers(): Promise<SpeedTestServer[]>;
+  addSpeedTestServer(input: NewSpeedTestServerInput): Promise<SpeedTestServer[]>;
+  removeSpeedTestServer(serverId: string): Promise<SpeedTestServer[]>;
+  selectSpeedTestServer(serverId: string): Promise<SpeedTestServer>;
+  measureLatencyNow(
+    host: string,
+    port?: number | null,
+    method?: LatencyMethod,
+    httpUrl?: string | null
+  ): Promise<LatencyMeasurement>;
+  getLatencyStatistics(window?: string, targetId?: string | null): Promise<LatencyStatistics>;
+  getJitterMetrics(window?: string, targetId?: string | null): Promise<JitterMeasurement>;
+  startPacketLossMonitor(config: PacketLossSessionConfig): Promise<PacketLossMeasurement>;
+  stopPacketLossMonitor(): Promise<PacketLossMeasurement>;
+  getPacketLossStatus(): Promise<PacketLossMeasurement>;
+  getNetworkStabilityStatus(): Promise<NetworkStabilityStatus>;
+  getNetworkQualityHistory(period?: string): Promise<NetworkQualityHistory>;
+  getNetworkQualitySettings(): Promise<NetworkMonitoringSettings>;
+  updateNetworkQualitySettings(settings: NetworkMonitoringSettings): Promise<NetworkMonitoringSettings>;
+  clearNetworkQualityHistory(): Promise<NetworkQualityHistory>;
+  exportNetworkQualityHistory(
+    format: 'csv' | 'json',
+    filePath?: string
+  ): Promise<SpeedTestExportResult>;
 }
 
 class RealSystemMonitorService implements ISystemMonitorService {
@@ -1900,6 +1956,333 @@ class RealSystemMonitorService implements ISystemMonitorService {
     }
     const res = await fetch(`/api/network/security/export?format=${encodeURIComponent(format)}`);
     if (!res.ok) throw new Error(`Failed to export security alerts: ${res.statusText}`);
+    const count = Number(res.headers.get('X-Export-Count') || '0');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = cleanName.endsWith(`.${format}`) ? cleanName : `${cleanName}.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return {
+      success: true,
+      format,
+      path: a.download,
+      recordsExported: count,
+      bytesWritten: blob.size,
+      error: null,
+    };
+  }
+
+  // Phase 8: Network Speed & Quality APIs
+  async subscribeToSpeedTestProgress(handler: (progress: SpeedTestProgress) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<SpeedTestProgress>('speed_test_progress', handler);
+  }
+
+  async subscribeToSpeedTestCompleted(handler: (result: SpeedTestResult) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<SpeedTestResult>('speed_test_completed', handler);
+  }
+
+  async subscribeToSpeedTestError(handler: (error: string) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<string>('speed_test_error', handler);
+  }
+
+  async subscribeToQualityLatencySample(handler: (sample: LatencyMeasurement) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<LatencyMeasurement>('quality_latency_sample', handler);
+  }
+
+  async subscribeToQualityStabilityStatus(handler: (status: NetworkStabilityStatus) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<NetworkStabilityStatus>('quality_stability_status', handler);
+  }
+
+  async subscribeToQualityPacketLossUpdate(handler: (loss: PacketLossMeasurement) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<PacketLossMeasurement>('quality_packet_loss_update', handler);
+  }
+
+  async subscribeToQualityNotificationDispatch(
+    handler: (notif: QualityNotificationDispatch) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<QualityNotificationDispatch>(
+      'quality_notification_dispatch',
+      handler
+    );
+  }
+
+  async getNetworkQualityDashboard(window?: string): Promise<NetworkQualityDashboard> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkQualityDashboard>('get_network_quality_dashboard', {
+        window: window ?? null,
+      });
+    }
+    const qs = window ? `?window=${encodeURIComponent(window)}` : '';
+    const res = await fetch(`/api/network/speed-test/dashboard${qs}`);
+    if (!res.ok) throw new Error(`Failed to load network quality dashboard: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async startNetworkSpeedTest(config?: Partial<SpeedTestConfig>): Promise<SpeedTestResult> {
+    const fullConfig: SpeedTestConfig = {
+      serverId: config?.serverId ?? null,
+      autoSelectServer: config?.autoSelectServer ?? true,
+      runDownload: config?.runDownload ?? true,
+      runUpload: config?.runUpload ?? true,
+      downloadDurationSecs: config?.downloadDurationSecs ?? 8,
+      uploadDurationSecs: config?.uploadDurationSecs ?? 6,
+      maxTransferBytes: config?.maxTransferBytes ?? 256 * 1024 * 1024,
+      timeoutSecs: config?.timeoutSecs ?? 20,
+      idleLatencySamples: config?.idleLatencySamples ?? 5,
+      probeMethod: config?.probeMethod ?? 'tcp',
+    };
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SpeedTestResult>('start_network_speed_test', {
+        config: fullConfig,
+      });
+    }
+    const res = await fetch('/api/network/speed-test/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(fullConfig),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Failed to run speed test: ${res.statusText}`);
+    return data;
+  }
+
+  async cancelNetworkSpeedTest(): Promise<SpeedTestProgress> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SpeedTestProgress>('cancel_network_speed_test');
+    }
+    const res = await fetch('/api/network/speed-test/cancel', { method: 'POST' });
+    if (!res.ok) throw new Error(`Failed to cancel speed test: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getSpeedTestProgress(): Promise<SpeedTestProgress> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SpeedTestProgress>('get_speed_test_progress');
+    }
+    const res = await fetch('/api/network/speed-test/progress');
+    if (!res.ok) throw new Error(`Failed to read speed test progress: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async refreshSpeedTestServers(): Promise<SpeedTestServer[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SpeedTestServer[]>('refresh_speed_test_servers');
+    }
+    const res = await fetch('/api/network/speed-test/servers/refresh', { method: 'POST' });
+    if (!res.ok) throw new Error(`Failed to refresh speed test servers: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async addSpeedTestServer(input: NewSpeedTestServerInput): Promise<SpeedTestServer[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SpeedTestServer[]>('add_speed_test_server', { input });
+    }
+    const res = await fetch('/api/network/speed-test/servers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Failed to add custom server: ${res.statusText}`);
+    return data;
+  }
+
+  async removeSpeedTestServer(serverId: string): Promise<SpeedTestServer[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SpeedTestServer[]>('remove_speed_test_server', { serverId });
+    }
+    const res = await fetch(`/api/network/speed-test/servers/${encodeURIComponent(serverId)}`, {
+      method: 'DELETE',
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Failed to remove custom server: ${res.statusText}`);
+    return data;
+  }
+
+  async selectSpeedTestServer(serverId: string): Promise<SpeedTestServer> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SpeedTestServer>('select_speed_test_server', { serverId });
+    }
+    const res = await fetch(`/api/network/speed-test/servers/${encodeURIComponent(serverId)}/select`, {
+      method: 'POST',
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Failed to select speed test server: ${res.statusText}`);
+    return data;
+  }
+
+  async measureLatencyNow(
+    host: string,
+    port?: number | null,
+    method: LatencyMethod = 'tcp',
+    httpUrl?: string | null
+  ): Promise<LatencyMeasurement> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<LatencyMeasurement>('measure_latency_now', {
+        host,
+        port: port ?? null,
+        method,
+        httpUrl: httpUrl ?? null,
+      });
+    }
+    const res = await fetch('/api/network/speed-test/latency/measure', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ host, port: port ?? null, method, httpUrl: httpUrl ?? null }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Latency measurement failed: ${res.statusText}`);
+    return data;
+  }
+
+  async getLatencyStatistics(window?: string, targetId?: string | null): Promise<LatencyStatistics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<LatencyStatistics>('get_latency_statistics', {
+        window: window ?? null,
+        targetId: targetId ?? null,
+      });
+    }
+    const params = new URLSearchParams();
+    if (window) params.set('window', window);
+    if (targetId) params.set('targetId', targetId);
+    const qs = params.toString();
+    const res = await fetch(`/api/network/speed-test/latency/statistics${qs ? `?${qs}` : ''}`);
+    if (!res.ok) throw new Error(`Failed to fetch latency statistics: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getJitterMetrics(window?: string, targetId?: string | null): Promise<JitterMeasurement> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<JitterMeasurement>('get_jitter_metrics', {
+        window: window ?? null,
+        targetId: targetId ?? null,
+      });
+    }
+    const params = new URLSearchParams();
+    if (window) params.set('window', window);
+    if (targetId) params.set('targetId', targetId);
+    const qs = params.toString();
+    const res = await fetch(`/api/network/speed-test/jitter${qs ? `?${qs}` : ''}`);
+    if (!res.ok) throw new Error(`Failed to fetch jitter metrics: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async startPacketLossMonitor(config: PacketLossSessionConfig): Promise<PacketLossMeasurement> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketLossMeasurement>('start_packet_loss_monitor', { config });
+    }
+    const res = await fetch('/api/network/speed-test/packet-loss/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Failed to start packet loss monitor: ${res.statusText}`);
+    return data;
+  }
+
+  async stopPacketLossMonitor(): Promise<PacketLossMeasurement> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketLossMeasurement>('stop_packet_loss_monitor');
+    }
+    const res = await fetch('/api/network/speed-test/packet-loss/stop', { method: 'POST' });
+    if (!res.ok) throw new Error(`Failed to stop packet loss monitor: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getPacketLossStatus(): Promise<PacketLossMeasurement> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PacketLossMeasurement>('get_packet_loss_status');
+    }
+    const res = await fetch('/api/network/speed-test/packet-loss/status');
+    if (!res.ok) throw new Error(`Failed to fetch packet loss status: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getNetworkStabilityStatus(): Promise<NetworkStabilityStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkStabilityStatus>('get_network_stability_status');
+    }
+    const res = await fetch('/api/network/speed-test/stability');
+    if (!res.ok) throw new Error(`Failed to fetch stability status: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getNetworkQualityHistory(period?: string): Promise<NetworkQualityHistory> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkQualityHistory>('get_network_quality_history', {
+        period: period ?? null,
+      });
+    }
+    const qs = period ? `?period=${encodeURIComponent(period)}` : '';
+    const res = await fetch(`/api/network/speed-test/history${qs}`);
+    if (!res.ok) throw new Error(`Failed to fetch network quality history: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getNetworkQualitySettings(): Promise<NetworkMonitoringSettings> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkMonitoringSettings>('get_network_quality_settings');
+    }
+    const res = await fetch('/api/network/speed-test/settings');
+    if (!res.ok) throw new Error(`Failed to fetch network quality settings: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async updateNetworkQualitySettings(
+    settings: NetworkMonitoringSettings
+  ): Promise<NetworkMonitoringSettings> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkMonitoringSettings>('update_network_quality_settings', {
+        settings,
+      });
+    }
+    const res = await fetch('/api/network/speed-test/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Failed to save quality settings: ${res.statusText}`);
+    return data;
+  }
+
+  async clearNetworkQualityHistory(): Promise<NetworkQualityHistory> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkQualityHistory>('clear_network_quality_history');
+    }
+    const res = await fetch('/api/network/speed-test/history', { method: 'DELETE' });
+    if (!res.ok) throw new Error(`Failed to clear network quality history: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async exportNetworkQualityHistory(
+    format: 'csv' | 'json',
+    filePath?: string
+  ): Promise<SpeedTestExportResult> {
+    const cleanName =
+      (filePath && filePath.trim()) ||
+      `sysmon-speed-quality-${new Date().toISOString().replace(/[:.]/g, '-')}.${format}`;
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SpeedTestExportResult>('export_network_quality_history', {
+        filePath: cleanName,
+        format,
+      });
+    }
+    if (filePath && (filePath.includes('/') || filePath.includes('\\'))) {
+      const res = await fetch('/api/network/speed-test/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format, filePath: cleanName }),
+      });
+      return await res.json();
+    }
+    const res = await fetch(`/api/network/speed-test/export?format=${encodeURIComponent(format)}`);
+    if (!res.ok) throw new Error(`Failed to export quality history: ${res.statusText}`);
     const count = Number(res.headers.get('X-Export-Count') || '0');
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);

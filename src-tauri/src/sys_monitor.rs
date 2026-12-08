@@ -40,11 +40,19 @@ use crate::network::security::models::{
     SecurityStreamPayload,
 };
 use crate::network::security::{SecurityEvaluationInput, SecurityMonitorManager};
+use crate::network::speed_test::models::{
+    JitterMeasurement, LatencyMeasurement, LatencyMethod, LatencyStatistics,
+    NetworkMonitoringSettings, NetworkQualityDashboard, NetworkQualityHistory,
+    NetworkStabilityStatus, NewSpeedTestServerInput, PacketLossMeasurement,
+    PacketLossSessionConfig, QualityNotificationDispatch, SpeedTestExportResult,
+    SpeedTestProgress, SpeedTestServer,
+};
+use crate::network::speed_test::SpeedTestEngine;
 use crate::network::{AdvancedNetworkMonitor, NetworkMonitor, NetworkStreamPayload};
 use crate::platform::{build_system_info, collect_static_platform_info, PlatformStaticInfo};
 use crate::processes::ProcessMonitor;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use sysinfo::{
     CpuRefreshKind, Disks, MemoryRefreshKind, Networks, ProcessRefreshKind, RefreshKind, System,
@@ -63,6 +71,7 @@ pub struct MonitorEngine {
     wifi: Mutex<WifiManager>,
     dns: Mutex<DnsMonitorManager>,
     security: Mutex<SecurityMonitorManager>,
+    pub speed_test: Arc<SpeedTestEngine>,
     process_monitor: Mutex<ProcessMonitor>,
     static_platform: PlatformStaticInfo,
     boot_time_secs: u64,
@@ -96,6 +105,7 @@ impl MonitorEngine {
             wifi: Mutex::new(WifiManager::new()),
             dns: Mutex::new(DnsMonitorManager::new()),
             security: Mutex::new(SecurityMonitorManager::new()),
+            speed_test: Arc::new(SpeedTestEngine::new()),
             process_monitor: Mutex::new(ProcessMonitor::new()),
             static_platform,
             boot_time_secs,
@@ -473,6 +483,8 @@ impl MonitorEngine {
         drop(dns);
         let mut sec = self.security.lock().unwrap();
         sec.flush_if_needed(true);
+        drop(sec);
+        self.speed_test.flush();
     }
 
     pub fn get_packet_capture_interfaces(&self) -> Vec<PacketCaptureInterface> {
@@ -1094,5 +1106,143 @@ impl MonitorEngine {
     pub fn export_security_alerts(&self, file_path: String, format: String) -> SecurityExportResult {
         let sec = self.security.lock().unwrap();
         sec.export_alerts(&file_path, &format)
+    }
+
+    // =========================================================================
+    // Phase 8: Network Speed & Quality Monitor Helpers
+    // =========================================================================
+
+    pub fn collect_speed_test_context(&self) -> (Vec<NetworkInterface>, Vec<String>, String, String) {
+        let adv = self.advanced_network.lock().unwrap();
+        let ov_opt = adv.get_cached_overview();
+        drop(adv);
+        let ov = match ov_opt {
+            Some(o) => o,
+            None => self.collect_network_stream().overview,
+        };
+        let dns_cfg = {
+            let mut dns = self.dns.lock().unwrap();
+            dns.get_server_configuration(&ov.interfaces)
+        };
+        let dns_ips: Vec<String> = dns_cfg.servers.into_iter().map(|s| s.ip_address).collect();
+        (ov.interfaces, dns_ips, ov.connection_status, ov.active_interface)
+    }
+
+    pub fn get_network_quality_dashboard(&self, window: Option<String>) -> NetworkQualityDashboard {
+        let (ifaces, dns_ips, conn_st, active_iface) = self.collect_speed_test_context();
+        self.speed_test.get_dashboard(
+            &ifaces,
+            &dns_ips,
+            &conn_st,
+            &active_iface,
+            window.as_deref().unwrap_or("15m"),
+        )
+    }
+
+    pub fn get_speed_test_progress(&self) -> SpeedTestProgress {
+        self.speed_test.get_progress()
+    }
+
+    pub fn cancel_speed_test(&self) -> SpeedTestProgress {
+        self.speed_test.cancel_speed_test()
+    }
+
+    pub fn add_speed_test_server(
+        &self,
+        input: NewSpeedTestServerInput,
+    ) -> Result<Vec<SpeedTestServer>, String> {
+        self.speed_test.add_custom_server(input)
+    }
+
+    pub fn remove_speed_test_server(&self, server_id: String) -> Result<Vec<SpeedTestServer>, String> {
+        self.speed_test.remove_custom_server(&server_id)
+    }
+
+    pub fn select_speed_test_server(&self, server_id: String) -> Result<SpeedTestServer, String> {
+        self.speed_test.select_server(&server_id)
+    }
+
+    pub fn get_latency_statistics(
+        &self,
+        window: Option<String>,
+        target_id: Option<String>,
+    ) -> LatencyStatistics {
+        self.speed_test
+            .get_latency_statistics(window.as_deref().unwrap_or("15m"), target_id.as_deref())
+    }
+
+    pub fn get_jitter_metrics(
+        &self,
+        window: Option<String>,
+        target_id: Option<String>,
+    ) -> JitterMeasurement {
+        self.speed_test
+            .get_jitter_metrics(window.as_deref().unwrap_or("15m"), target_id.as_deref())
+    }
+
+    pub fn start_packet_loss_monitor(
+        &self,
+        config: PacketLossSessionConfig,
+    ) -> Result<PacketLossMeasurement, String> {
+        self.speed_test.start_packet_loss_monitor(config)
+    }
+
+    pub fn stop_packet_loss_monitor(&self) -> PacketLossMeasurement {
+        self.speed_test.stop_packet_loss_monitor()
+    }
+
+    pub fn get_packet_loss_status(&self) -> PacketLossMeasurement {
+        self.speed_test.get_packet_loss_status()
+    }
+
+    pub fn get_network_stability_status(&self) -> NetworkStabilityStatus {
+        self.speed_test.get_stability_status()
+    }
+
+    pub fn get_network_quality_history(&self, period: Option<String>) -> NetworkQualityHistory {
+        self.speed_test
+            .get_history(period.as_deref().unwrap_or("24h"))
+    }
+
+    pub fn get_network_quality_settings(&self) -> NetworkMonitoringSettings {
+        self.speed_test.get_settings()
+    }
+
+    pub fn update_network_quality_settings(
+        &self,
+        settings: NetworkMonitoringSettings,
+    ) -> NetworkMonitoringSettings {
+        self.speed_test.update_settings(settings)
+    }
+
+    pub fn clear_network_quality_history(&self) -> NetworkQualityHistory {
+        self.speed_test.clear_history()
+    }
+
+    pub fn export_network_quality_history(
+        &self,
+        file_path: String,
+        format: String,
+    ) -> SpeedTestExportResult {
+        self.speed_test.export_history(&file_path, &format)
+    }
+
+    pub async fn run_quality_probe_tick(
+        &self,
+    ) -> (Vec<LatencyMeasurement>, Vec<QualityNotificationDispatch>) {
+        let (ifaces, dns_ips, _, _) = self.collect_speed_test_context();
+        self.speed_test.run_probe_cycle(&ifaces, &dns_ips).await
+    }
+
+    pub async fn measure_single_latency_target(
+        &self,
+        host: String,
+        port: Option<u16>,
+        method: LatencyMethod,
+        http_url: Option<String>,
+    ) -> Result<LatencyMeasurement, String> {
+        self.speed_test
+            .measure_single_target(host, port, method, http_url)
+            .await
     }
 }
