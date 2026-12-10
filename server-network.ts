@@ -2915,6 +2915,57 @@ class HostNetworkMonitor {
       topApplications,
     };
   }
+
+  public getHistoryWindow(startMs: number, endMs: number, ifaceParam?: string): ServerNetworkHistoryPoint[] {
+    const interfaceName = ifaceParam?.trim() || this.selectedInterface;
+    const spanMs = Math.max(0, endMs - startMs);
+    const raw = (this.rawByIface.get(interfaceName) || []).filter(
+      (p) => p.timestamp >= startMs && p.timestamp <= endMs
+    );
+    if (spanMs <= 90 * 60_000 && raw.length > 0) {
+      return raw;
+    }
+    if (spanMs <= 48 * 3600_000) {
+      const m1 = this.buckets1m
+        .filter((b) => b.interfaceName === interfaceName && b.bucketTsMs >= startMs && b.bucketTsMs <= endMs)
+        .map((b) => ({
+          timestamp: b.bucketTsMs,
+          timeLabel: formatTsLabel(b.bucketTsMs, false),
+          downloadBytesSec: Math.round(b.sumDlSpeed / Math.max(1, b.sampleCount)),
+          uploadBytesSec: Math.round(b.sumUlSpeed / Math.max(1, b.sampleCount)),
+          peakDownloadBytesSec: b.peakDlSpeed,
+          peakUploadBytesSec: b.peakUlSpeed,
+          downloadedDeltaBytes: b.totalDlBytes,
+          uploadedDeltaBytes: b.totalUlBytes,
+          activeConnections: b.lastConnections,
+        }));
+      if (m1.length > 0) return m1;
+    }
+    const m15 = this.buckets15m
+      .filter((b) => b.interfaceName === interfaceName && b.bucketTsMs >= startMs && b.bucketTsMs <= endMs)
+      .map((b) => ({
+        timestamp: b.bucketTsMs,
+        timeLabel: formatTsLabel(b.bucketTsMs, true),
+        downloadBytesSec: Math.round(b.sumDlSpeed / Math.max(1, b.sampleCount)),
+        uploadBytesSec: Math.round(b.sumUlSpeed / Math.max(1, b.sampleCount)),
+        peakDownloadBytesSec: b.peakDlSpeed,
+        peakUploadBytesSec: b.peakUlSpeed,
+        downloadedDeltaBytes: b.totalDlBytes,
+        uploadedDeltaBytes: b.totalUlBytes,
+        activeConnections: b.lastConnections,
+      }));
+    return m15.length > 0 ? m15 : raw;
+  }
+
+  public getAppsWindow(startMs: number, endMs: number) {
+    return Array.from(this.procHistoryByApp.values()).filter(
+      (a) => a.lastSeenMs >= startMs && a.lastSeenMs <= endMs
+    );
+  }
+
+  public getAllConnectionEvents(): ServerConnectionEvent[] {
+    return [...this.connectionEvents];
+  }
 }
 
 export const hostNetworkMonitor = new HostNetworkMonitor();

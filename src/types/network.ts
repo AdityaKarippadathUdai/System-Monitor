@@ -419,3 +419,7 @@ export interface ProcessNetworkStreamPayload {
   summary: ApplicationNetworkSummary;
   timestamp: number;
 }
+
+export * from './analytics';
+export * from './pcap';
+

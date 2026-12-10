@@ -1119,6 +1119,176 @@ impl NetworkHistoryStore {
         }
     }
 
+    pub fn query_window_points(
+        &self,
+        start_ms: u64,
+        end_ms: u64,
+        interface_name: &str,
+    ) -> Vec<NetworkHistoryPoint> {
+        let span = end_ms.saturating_sub(start_ms);
+        let mut points: Vec<NetworkHistoryPoint> = if span <= 65 * 60 * 1000 {
+            let raw: Vec<NetworkHistoryPoint> = self
+                .raw_by_iface
+                .get(interface_name)
+                .map(|ring| {
+                    ring.iter()
+                        .filter(|p| p.timestamp >= start_ms && p.timestamp <= end_ms)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            if raw.is_empty() {
+                self.buckets_1m
+                    .iter()
+                    .filter(|b| {
+                        b.interface_name == interface_name
+                            && b.bucket_ts_ms >= start_ms
+                            && b.bucket_ts_ms <= end_ms
+                    })
+                    .map(|b| NetworkHistoryPoint {
+                        timestamp: b.bucket_ts_ms,
+                        time_label: format_ts_label(b.bucket_ts_ms, false),
+                        download_bytes_sec: b.sum_dl_speed / b.sample_count.max(1),
+                        upload_bytes_sec: b.sum_ul_speed / b.sample_count.max(1),
+                        peak_download_bytes_sec: b.peak_dl_speed,
+                        peak_upload_bytes_sec: b.peak_ul_speed,
+                        downloaded_delta_bytes: b.total_dl_bytes,
+                        uploaded_delta_bytes: b.total_ul_bytes,
+                        active_connections: b.last_connections,
+                    })
+                    .collect()
+            } else if raw.len() > 240 {
+                downsample_points(&raw, 180)
+            } else {
+                raw
+            }
+        } else if span <= 26 * 3600 * 1000 {
+            self.buckets_1m
+                .iter()
+                .filter(|b| {
+                    b.interface_name == interface_name
+                        && b.bucket_ts_ms >= start_ms
+                        && b.bucket_ts_ms <= end_ms
+                })
+                .map(|b| NetworkHistoryPoint {
+                    timestamp: b.bucket_ts_ms,
+                    time_label: format_ts_label(b.bucket_ts_ms, false),
+                    download_bytes_sec: b.sum_dl_speed / b.sample_count.max(1),
+                    upload_bytes_sec: b.sum_ul_speed / b.sample_count.max(1),
+                    peak_download_bytes_sec: b.peak_dl_speed,
+                    peak_upload_bytes_sec: b.peak_ul_speed,
+                    downloaded_delta_bytes: b.total_dl_bytes,
+                    uploaded_delta_bytes: b.total_ul_bytes,
+                    active_connections: b.last_connections,
+                })
+                .collect()
+        } else {
+            self.buckets_15m
+                .iter()
+                .filter(|b| {
+                    b.interface_name == interface_name
+                        && b.bucket_ts_ms >= start_ms
+                        && b.bucket_ts_ms <= end_ms
+                })
+                .map(|b| NetworkHistoryPoint {
+                    timestamp: b.bucket_ts_ms,
+                    time_label: format_ts_label(b.bucket_ts_ms, true),
+                    download_bytes_sec: b.sum_dl_speed / b.sample_count.max(1),
+                    upload_bytes_sec: b.sum_ul_speed / b.sample_count.max(1),
+                    peak_download_bytes_sec: b.peak_dl_speed,
+                    peak_upload_bytes_sec: b.peak_ul_speed,
+                    downloaded_delta_bytes: b.total_dl_bytes,
+                    uploaded_delta_bytes: b.total_ul_bytes,
+                    active_connections: b.last_connections,
+                })
+                .collect()
+        };
+
+        if points.is_empty() && span > 65 * 60 * 1000 {
+            if let Some(ring) = self.raw_by_iface.get(interface_name) {
+                points = ring
+                    .iter()
+                    .filter(|p| p.timestamp >= start_ms && p.timestamp <= end_ms)
+                    .cloned()
+                    .collect();
+            }
+        }
+        points
+    }
+
+    pub fn query_apps_window(
+        &self,
+        start_ms: u64,
+        end_ms: u64,
+        live_processes: &[ProcessNetworkUsage],
+    ) -> Vec<ProcessHistorySummary> {
+        let span = end_ms.saturating_sub(start_ms);
+        let source: &[PersistedAppBucket] = if span > 48 * 3600 * 1000 {
+            &self.app_buckets_1h
+        } else {
+            &self.app_buckets_1m
+        };
+        let mut map: HashMap<String, ProcessHistorySummary> = HashMap::new();
+        for b in source {
+            if b.bucket_ts_ms < start_ms || b.bucket_ts_ms > end_ms {
+                continue;
+            }
+            let entry = map
+                .entry(b.application_key.clone())
+                .or_insert_with(|| ProcessHistorySummary {
+                    application_key: b.application_key.clone(),
+                    instance_key: b
+                        .instance_keys
+                        .last()
+                        .cloned()
+                        .unwrap_or_else(|| format!("{}:0:{}", b.last_pid, b.application_key)),
+                    pid: b.last_pid,
+                    name: b.name.clone(),
+                    executable_path: b.executable_path.clone(),
+                    total_downloaded_bytes: 0,
+                    total_uploaded_bytes: 0,
+                    peak_download_bytes_sec: 0,
+                    peak_upload_bytes_sec: 0,
+                    last_seen_ms: b.bucket_ts_ms,
+                    sessions_count: b.instance_keys.len().max(1),
+                    is_measured: true,
+                });
+            entry.total_downloaded_bytes = entry.total_downloaded_bytes.saturating_add(b.total_dl_bytes);
+            entry.total_uploaded_bytes = entry.total_uploaded_bytes.saturating_add(b.total_ul_bytes);
+            entry.peak_download_bytes_sec = entry.peak_download_bytes_sec.max(b.peak_dl_speed);
+            entry.peak_upload_bytes_sec = entry.peak_upload_bytes_sec.max(b.peak_ul_speed);
+            if b.bucket_ts_ms >= entry.last_seen_ms {
+                entry.last_seen_ms = b.bucket_ts_ms;
+                entry.pid = b.last_pid;
+            }
+        }
+        for p in live_processes {
+            if !p.is_measured {
+                continue;
+            }
+            let key = if p.identity.application_key.is_empty() {
+                p.name.to_lowercase()
+            } else {
+                p.identity.application_key.clone()
+            };
+            if let Some(entry) = map.get_mut(&key) {
+                entry.pid = p.pid;
+                entry.peak_download_bytes_sec = entry
+                    .peak_download_bytes_sec
+                    .max(p.download_speed_bytes_sec.unwrap_or(0));
+                entry.peak_upload_bytes_sec = entry
+                    .peak_upload_bytes_sec
+                    .max(p.upload_speed_bytes_sec.unwrap_or(0));
+            }
+        }
+        let mut out: Vec<ProcessHistorySummary> = map.into_values().collect();
+        out.sort_by(|a, b| {
+            (b.total_downloaded_bytes + b.total_uploaded_bytes)
+                .cmp(&(a.total_downloaded_bytes + a.total_uploaded_bytes))
+        });
+        out
+    }
+
     fn upsert_bucket(
         buckets: &mut Vec<PersistedBucket>,
         bucket_ts_ms: u64,

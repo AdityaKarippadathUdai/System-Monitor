@@ -13,11 +13,14 @@ import { hostDnsMonitor } from './server-dns';
 import { hostSecurityMonitor, type HostSecurityEvaluationInput } from './server-security';
 import { hostSpeedTestMonitor } from './server-speed-test';
 import { hostDeviceDiscoveryMonitor } from './server-devices';
+import { hostAnalyticsMonitor } from './server-analytics';
+import { hostPcapAnalyzer } from './server-pcap';
 
 const app = express();
 const PORT = 3000;
 const hostPacketMonitor = new HostPacketMonitor();
 hostDnsMonitor.attachPacketMonitor(hostPacketMonitor);
+hostAnalyticsMonitor.attachPacketMonitor(hostPacketMonitor);
 
 async function collectHostQualityContext() {
   const overview = await hostNetworkMonitor.getNetworkOverview();
@@ -1908,6 +1911,343 @@ app.get('/api/network/devices/:id', (req, res) => {
   res.json(details);
 });
 
+// Phase 10: Network Analytics & PCAP Analysis API endpoints
+function parseAnalyticsFilterFromQuery(q: any) {
+  const validRanges = new Set(['5m', '15m', '1h', '6h', '24h', '7d', '30d', 'custom']);
+  const rawRange = q.range ? String(q.range) : '24h';
+  return {
+    range: (validRanges.has(rawRange) ? rawRange : '24h') as
+      | '5m'
+      | '15m'
+      | '1h'
+      | '6h'
+      | '24h'
+      | '7d'
+      | '30d'
+      | 'custom',
+    startMs: q.startMs != null && q.startMs !== '' ? Number(q.startMs) : undefined,
+    endMs: q.endMs != null && q.endMs !== '' ? Number(q.endMs) : undefined,
+    interfaceName: q.interfaceName ? String(q.interfaceName) : undefined,
+    includeVirtual: q.includeVirtual != null ? String(q.includeVirtual) !== 'false' : undefined,
+    protocol: q.protocol ? String(q.protocol) : undefined,
+    applicationKey: q.applicationKey ? String(q.applicationKey) : undefined,
+    direction: q.direction ? (String(q.direction) as any) : undefined,
+    comparePrevious: q.comparePrevious != null ? String(q.comparePrevious) !== 'false' : true,
+  };
+}
+
+app.get('/api/network/analytics/overview', async (req, res) => {
+  try {
+    res.json(await hostAnalyticsMonitor.getOverview(parseAnalyticsFilterFromQuery(req.query)));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed computing analytics overview' });
+  }
+});
+
+app.get('/api/network/analytics/traffic', async (req, res) => {
+  try {
+    res.json(await hostAnalyticsMonitor.getTraffic(parseAnalyticsFilterFromQuery(req.query)));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed computing traffic analytics' });
+  }
+});
+
+app.get('/api/network/analytics/traffic/series', async (req, res) => {
+  try {
+    res.json(await hostAnalyticsMonitor.getTrafficSeries(parseAnalyticsFilterFromQuery(req.query)));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed computing traffic series' });
+  }
+});
+
+app.get('/api/network/analytics/protocols', async (req, res) => {
+  try {
+    res.json(await hostAnalyticsMonitor.getProtocols(parseAnalyticsFilterFromQuery(req.query)));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed computing protocol analytics' });
+  }
+});
+
+app.get('/api/network/analytics/applications', async (req, res) => {
+  try {
+    res.json(await hostAnalyticsMonitor.getApplications(parseAnalyticsFilterFromQuery(req.query)));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed computing application analytics' });
+  }
+});
+
+app.get('/api/network/analytics/endpoints', async (req, res) => {
+  try {
+    res.json(await hostAnalyticsMonitor.getEndpoints(parseAnalyticsFilterFromQuery(req.query)));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed computing endpoint analytics' });
+  }
+});
+
+app.get('/api/network/analytics/dns', async (req, res) => {
+  try {
+    res.json(await hostAnalyticsMonitor.getDns(parseAnalyticsFilterFromQuery(req.query)));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed computing DNS analytics' });
+  }
+});
+
+app.get('/api/network/analytics/devices', async (req, res) => {
+  try {
+    res.json(await hostAnalyticsMonitor.getDevices(parseAnalyticsFilterFromQuery(req.query)));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed computing device analytics' });
+  }
+});
+
+app.get('/api/network/analytics/wifi', async (req, res) => {
+  try {
+    res.json(await hostAnalyticsMonitor.getWifi(parseAnalyticsFilterFromQuery(req.query)));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed computing Wi-Fi analytics' });
+  }
+});
+
+app.get('/api/network/analytics/quality', async (req, res) => {
+  try {
+    res.json(await hostAnalyticsMonitor.getQuality(parseAnalyticsFilterFromQuery(req.query)));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed computing quality analytics' });
+  }
+});
+
+app.get('/api/network/analytics/conversations', async (req, res) => {
+  try {
+    res.json(await hostAnalyticsMonitor.getConversations(parseAnalyticsFilterFromQuery(req.query)));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed computing network conversations' });
+  }
+});
+
+app.get('/api/network/analytics/timeline', async (req, res) => {
+  try {
+    res.json(await hostAnalyticsMonitor.getTimeline(parseAnalyticsFilterFromQuery(req.query)));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed computing analytics timeline' });
+  }
+});
+
+app.get('/api/network/analytics/coverage', async (req, res) => {
+  try {
+    res.json(await hostAnalyticsMonitor.getCoverage(parseAnalyticsFilterFromQuery(req.query)));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed computing analytics coverage' });
+  }
+});
+
+app.get('/api/network/analytics/reports', (_req, res) => {
+  res.json(hostAnalyticsMonitor.listReports());
+});
+
+app.post('/api/network/analytics/reports', async (req, res) => {
+  try {
+    res.json(await hostAnalyticsMonitor.generateReport(req.body || { format: 'markdown' }));
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed generating analytics report' });
+  }
+});
+
+app.post('/api/network/analytics/export', async (req, res) => {
+  try {
+    const section = String(req.body?.section || 'overview');
+    const format = String(req.body?.format || 'json').toLowerCase() as 'json' | 'csv' | 'markdown';
+    const filePath = req.body?.filePath ? String(req.body.filePath) : undefined;
+    const filter = req.body?.filter;
+    res.json(await hostAnalyticsMonitor.exportSection(section, format, filePath, filter));
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed exporting analytics section' });
+  }
+});
+
+app.get('/api/network/analytics/settings', (_req, res) => {
+  res.json(hostAnalyticsMonitor.getSettings());
+});
+
+app.put('/api/network/analytics/settings', (req, res) => {
+  res.json(hostAnalyticsMonitor.updateSettings(req.body || {}));
+});
+
+app.get('/api/network/analytics/filters', (req, res) => {
+  res.json(hostAnalyticsMonitor.listSavedFilters(req.query.scope ? String(req.query.scope) : undefined));
+});
+
+app.post('/api/network/analytics/filters', (req, res) => {
+  const name = String(req.body?.name || 'Saved Filter');
+  const scope = String(req.body?.scope || 'pcap') as 'analytics' | 'pcap';
+  const description = String(req.body?.description || '');
+  const filter = req.body?.filter || {};
+  res.status(201).json(hostAnalyticsMonitor.saveFilter(name, scope, description, filter));
+});
+
+app.delete('/api/network/analytics/filters/:id', (req, res) => {
+  res.json({ removed: hostAnalyticsMonitor.deleteSavedFilter(String(req.params.id || '')) });
+});
+
+app.delete('/api/network/analytics/history', (_req, res) => {
+  hostAnalyticsMonitor.clearHistory();
+  res.json({ cleared: true });
+});
+
+// Phase 10: Offline PCAP/PCAPNG Analyzer API endpoints
+app.post('/api/network/pcap/open', (req, res) => {
+  try {
+    const filePath = String(req.body?.filePath || '');
+    const s = hostAnalyticsMonitor.getSettings();
+    const meta = hostPcapAnalyzer.loadFile(
+      filePath,
+      s.pcapMaxFileSizeMb,
+      s.pcapMaxPackets,
+      s.pcapMaxMemoryMb
+    );
+    hostAnalyticsMonitor.recordPcapMetadata(meta);
+    res.json(meta);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed opening PCAP file' });
+  }
+});
+
+app.post(
+  '/api/network/pcap/upload',
+  express.raw({ type: 'application/octet-stream', limit: '260mb' }),
+  (req, res) => {
+    try {
+      const s = hostAnalyticsMonitor.getSettings();
+      let fileName = 'uploaded-capture.pcap';
+      let buf: Buffer;
+      if (Buffer.isBuffer(req.body)) {
+        buf = req.body;
+        const headerName = req.headers['x-file-name'];
+        if (typeof headerName === 'string' && headerName.trim()) {
+          fileName = path.basename(decodeURIComponent(headerName.trim()));
+        }
+      } else if (req.body && typeof req.body.dataBase64 === 'string') {
+        fileName = path.basename(String(req.body.fileName || 'uploaded-capture.pcap'));
+        buf = Buffer.from(req.body.dataBase64, 'base64');
+      } else {
+        return res.status(400).json({ error: 'Expected raw octet-stream body or { fileName, dataBase64 } payload.' });
+      }
+      const limitBytes = Math.max(1, s.pcapMaxFileSizeMb) * 1024 * 1024;
+      if (buf.length > limitBytes) {
+        return res.status(400).json({ error: `Uploaded buffer exceeds configured ${s.pcapMaxFileSizeMb} MB limit.` });
+      }
+      const meta = hostPcapAnalyzer.loadFromBuffer(
+        fileName,
+        `browser-upload://${fileName}`,
+        buf,
+        s.pcapMaxPackets,
+        s.pcapMaxMemoryMb
+      );
+      hostAnalyticsMonitor.recordPcapMetadata(meta);
+      res.json(meta);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed parsing uploaded PCAP capture' });
+    }
+  }
+);
+
+app.post('/api/network/pcap/cancel', (_req, res) => {
+  hostPcapAnalyzer.requestCancel();
+  res.json({ cancelled: true });
+});
+
+app.get('/api/network/pcap/status', (req, res) => {
+  res.json(hostPcapAnalyzer.getStatus(req.query.captureId ? String(req.query.captureId) : undefined));
+});
+
+app.get('/api/network/pcap/metadata', (req, res) => {
+  const meta = hostPcapAnalyzer.getMetadata(req.query.captureId ? String(req.query.captureId) : undefined);
+  if (!meta) return res.status(404).json({ error: 'No active PCAP metadata found' });
+  res.json(meta);
+});
+
+app.get('/api/network/pcap/recent', (_req, res) => {
+  res.json(hostAnalyticsMonitor.getRecentPcaps());
+});
+
+app.post('/api/network/pcap/filter/validate', (req, res) => {
+  const captureId = req.body?.captureId ? String(req.body.captureId) : undefined;
+  const filter = req.body?.filter || {};
+  res.json(hostPcapAnalyzer.validateFilter(captureId, filter));
+});
+
+app.post('/api/network/pcap/packets', (req, res) => {
+  try {
+    const captureId = req.body?.captureId ? String(req.body.captureId) : undefined;
+    const filter = req.body?.filter || undefined;
+    const offset = Number(req.body?.offset ?? 0) || 0;
+    const limit = Number(req.body?.limit ?? 200) || 200;
+    const sortBy = req.body?.sortBy ? String(req.body.sortBy) : 'id';
+    const sortOrder = String(req.body?.sortOrder || 'asc').toLowerCase() === 'desc' ? 'desc' : 'asc';
+    res.json(hostPcapAnalyzer.getPackets(captureId, filter, offset, limit, sortBy, sortOrder));
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed querying PCAP packets' });
+  }
+});
+
+app.get('/api/network/pcap/packets/:id', (req, res) => {
+  try {
+    const packetId = Number(req.params.id);
+    if (!Number.isInteger(packetId) || packetId <= 0) {
+      return res.status(400).json({ error: 'Invalid packet ID' });
+    }
+    const captureId = req.query.captureId ? String(req.query.captureId) : undefined;
+    res.json(hostPcapAnalyzer.getPacketDetails(captureId, packetId));
+  } catch (err: any) {
+    res.status(404).json({ error: err?.message || 'PCAP packet not found' });
+  }
+});
+
+app.get('/api/network/pcap/conversations', (req, res) => {
+  try {
+    const captureId = req.query.captureId ? String(req.query.captureId) : undefined;
+    res.json(hostPcapAnalyzer.getConversations(captureId));
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed reading PCAP conversations' });
+  }
+});
+
+app.post('/api/network/pcap/statistics', (req, res) => {
+  try {
+    const captureId = req.body?.captureId ? String(req.body.captureId) : undefined;
+    const filter = req.body?.filter || undefined;
+    res.json(hostPcapAnalyzer.getStatistics(captureId, filter));
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed computing PCAP statistics' });
+  }
+});
+
+app.post('/api/network/pcap/export', (req, res) => {
+  try {
+    const options = req.body?.options || req.body || {};
+    const filter = req.body?.filter || undefined;
+    if (options.filePath && String(options.filePath).trim() !== '') {
+      const result = hostPcapAnalyzer.exportToFile(options, filter);
+      if (!result.success) {
+        return res.status(400).json(result);
+      }
+      return res.json(result);
+    }
+    const exported = hostPcapAnalyzer.exportSubsetBuffer(options, filter);
+    const ts = new Date().toISOString().replace(/[:.]/g, '-');
+    res.setHeader('Content-Type', exported.mime);
+    res.setHeader('Content-Disposition', `attachment; filename="sysmon-pcap-export-${ts}.${exported.ext}"`);
+    res.setHeader('X-Export-Count', String(exported.count));
+    res.send(exported.buffer);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed exporting PCAP subset' });
+  }
+});
+
+app.delete('/api/network/pcap/capture', (req, res) => {
+  hostPcapAnalyzer.closeCapture(req.query.captureId ? String(req.query.captureId) : undefined);
+  res.json({ closed: true });
+});
+
 // Desktop Experience Host API endpoints (Web / Preview mode)
 const DESKTOP_CONFIG_FILE = path.join(os.tmpdir(), 'sysmon-pro-desktop-config.json');
 
@@ -2251,7 +2591,14 @@ async function startServer() {
   });
 }
 
+const analyticsSnapshotTimer = setInterval(() => {
+  void hostAnalyticsMonitor.maybeRecordSnapshot().catch(() => {});
+}, 15_000);
+
 const shutdownPacketCapture = () => {
+  clearInterval(analyticsSnapshotTimer);
+  hostPcapAnalyzer.requestCancel();
+  hostAnalyticsMonitor.flush();
   hostDeviceDiscoveryMonitor.stopAll();
   hostSpeedTestMonitor.stopAll();
   hostSecurityMonitor.flushToDisk(true);

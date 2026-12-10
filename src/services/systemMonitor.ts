@@ -138,6 +138,40 @@ import type {
   NetworkDevice,
   OuiImportResult,
 } from '../types/devices';
+import type {
+  AnalyticsFilterQuery,
+  NetworkAnalyticsCoverage,
+  NetworkAnalyticsExportResult,
+  NetworkAnalyticsOverview,
+  NetworkAnalyticsReport,
+  NetworkAnalyticsReportRequest,
+  NetworkAnalyticsSettings,
+  NetworkApplicationAnalytics,
+  NetworkConversation,
+  NetworkDeviceAnalytics,
+  NetworkDnsAnalytics,
+  NetworkEndpointAnalytics,
+  NetworkProtocolStatistics,
+  NetworkQualityAnalytics,
+  NetworkTimelinePoint,
+  NetworkTrafficAnalytics,
+  NetworkTrafficSeries,
+  NetworkWifiAnalytics,
+} from '../types/analytics';
+import type {
+  PcapAnalysisProgress,
+  PcapAnalysisStatus,
+  PcapConversation,
+  PcapExportOptions,
+  PcapExportResult,
+  PcapFileMetadata,
+  PcapFilter,
+  PcapFilterValidationResult,
+  PcapPacketDetails,
+  PcapPacketPage,
+  PcapStatistics,
+  SavedNetworkFilter,
+} from '../types/pcap';
 import { ProcessInfo } from '../types/process';
 import {
   isTauriEnvironment,
@@ -417,6 +451,70 @@ export interface ISystemMonitorService {
     filePath?: string
   ): Promise<DeviceExportResult>;
   setDeviceDiscoveryInterface(interfaceName: string): Promise<string>;
+
+  // Phase 10 Network Analytics & PCAP Analysis APIs
+  subscribeToNetworkAnalyticsUpdated(handler: (payload: any) => void): Promise<UnlistenFn>;
+  subscribeToNetworkAnalyticsReportReady(handler: (report: NetworkAnalyticsReport) => void): Promise<UnlistenFn>;
+  subscribeToPcapAnalysisStarted(handler: (payload: any) => void): Promise<UnlistenFn>;
+  subscribeToPcapAnalysisProgress(handler: (progress: PcapAnalysisProgress) => void): Promise<UnlistenFn>;
+  subscribeToPcapAnalysisCompleted(handler: (meta: PcapFileMetadata) => void): Promise<UnlistenFn>;
+  subscribeToPcapAnalysisCancelled(handler: (message: string) => void): Promise<UnlistenFn>;
+  subscribeToPcapAnalysisError(handler: (error: string) => void): Promise<UnlistenFn>;
+  subscribeToPcapExportProgress(handler: (progress: PacketExportProgress) => void): Promise<UnlistenFn>;
+
+  getNetworkAnalyticsOverview(filter?: AnalyticsFilterQuery): Promise<NetworkAnalyticsOverview>;
+  getNetworkAnalyticsTraffic(filter?: AnalyticsFilterQuery): Promise<NetworkTrafficAnalytics>;
+  getNetworkAnalyticsTrafficSeries(filter?: AnalyticsFilterQuery): Promise<NetworkTrafficSeries>;
+  getNetworkAnalyticsProtocols(filter?: AnalyticsFilterQuery): Promise<NetworkProtocolStatistics>;
+  getNetworkAnalyticsApplications(filter?: AnalyticsFilterQuery): Promise<NetworkApplicationAnalytics>;
+  getNetworkAnalyticsEndpoints(filter?: AnalyticsFilterQuery): Promise<NetworkEndpointAnalytics>;
+  getNetworkAnalyticsDns(filter?: AnalyticsFilterQuery): Promise<NetworkDnsAnalytics>;
+  getNetworkAnalyticsDevices(filter?: AnalyticsFilterQuery): Promise<NetworkDeviceAnalytics>;
+  getNetworkAnalyticsWifi(filter?: AnalyticsFilterQuery): Promise<NetworkWifiAnalytics>;
+  getNetworkAnalyticsQuality(filter?: AnalyticsFilterQuery): Promise<NetworkQualityAnalytics>;
+  getNetworkAnalyticsConversations(filter?: AnalyticsFilterQuery): Promise<NetworkConversation[]>;
+  getNetworkAnalyticsTimeline(filter?: AnalyticsFilterQuery): Promise<NetworkTimelinePoint[]>;
+  getNetworkAnalyticsCoverage(filter?: AnalyticsFilterQuery): Promise<NetworkAnalyticsCoverage>;
+  generateNetworkAnalyticsReport(request: NetworkAnalyticsReportRequest): Promise<NetworkAnalyticsReport>;
+  listNetworkAnalyticsReports(): Promise<NetworkAnalyticsReport[]>;
+  exportNetworkAnalyticsSection(
+    section: string,
+    format: 'json' | 'csv' | 'markdown',
+    filePath?: string,
+    filter?: AnalyticsFilterQuery
+  ): Promise<NetworkAnalyticsExportResult>;
+  getNetworkAnalyticsSettings(): Promise<NetworkAnalyticsSettings>;
+  updateNetworkAnalyticsSettings(settings: NetworkAnalyticsSettings): Promise<NetworkAnalyticsSettings>;
+  listSavedNetworkFilters(scope?: 'analytics' | 'pcap'): Promise<SavedNetworkFilter[]>;
+  saveNetworkFilter(
+    name: string,
+    scope: 'analytics' | 'pcap',
+    description: string,
+    filter: PcapFilter
+  ): Promise<SavedNetworkFilter>;
+  deleteSavedNetworkFilter(id: string): Promise<boolean>;
+  clearNetworkAnalyticsHistory(): Promise<void>;
+
+  loadPcapFile(filePath: string): Promise<PcapFileMetadata>;
+  uploadPcapFile(file: File): Promise<PcapFileMetadata>;
+  cancelPcapAnalysis(): Promise<void>;
+  getPcapAnalysisStatus(captureId?: string): Promise<PcapAnalysisStatus>;
+  getPcapFileMetadata(captureId?: string): Promise<PcapFileMetadata | null>;
+  getRecentPcapFiles(): Promise<PcapFileMetadata[]>;
+  validatePcapFilter(captureId: string | undefined, filter: PcapFilter): Promise<PcapFilterValidationResult>;
+  getPcapPackets(
+    captureId?: string,
+    filter?: PcapFilter,
+    offset?: number,
+    limit?: number,
+    sortBy?: string,
+    sortOrder?: 'asc' | 'desc'
+  ): Promise<PcapPacketPage>;
+  getPcapPacketDetails(captureId: string | undefined, packetId: number): Promise<PcapPacketDetails>;
+  getPcapConversations(captureId?: string): Promise<PcapConversation[]>;
+  getPcapStatistics(captureId?: string, filter?: PcapFilter): Promise<PcapStatistics>;
+  exportPcapSubset(options: PcapExportOptions, filter?: PcapFilter): Promise<PcapExportResult>;
+  closePcapCapture(captureId?: string): Promise<void>;
 }
 
 class RealSystemMonitorService implements ISystemMonitorService {
@@ -2739,6 +2837,568 @@ class RealSystemMonitorService implements ISystemMonitorService {
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error || `Failed to set discovery interface: ${res.statusText}`);
     return data?.interfaceName || interfaceName;
+  }
+
+  // ===========================================================================
+  // Phase 10: Network Analytics & PCAP Analysis
+  // ===========================================================================
+
+  private buildAnalyticsQueryParams(filter?: AnalyticsFilterQuery): string {
+    if (!filter) return '';
+    const params = new URLSearchParams();
+    if (filter.range) params.set('range', filter.range);
+    if (filter.startMs != null) params.set('startMs', String(filter.startMs));
+    if (filter.endMs != null) params.set('endMs', String(filter.endMs));
+    if (filter.interfaceName) params.set('interfaceName', filter.interfaceName);
+    if (filter.includeVirtual !== undefined) params.set('includeVirtual', String(filter.includeVirtual));
+    if (filter.protocol) params.set('protocol', filter.protocol);
+    if (filter.applicationKey) params.set('applicationKey', filter.applicationKey);
+    if (filter.direction) params.set('direction', filter.direction);
+    if (filter.comparePrevious !== undefined) params.set('comparePrevious', String(filter.comparePrevious));
+    const qs = params.toString();
+    return qs ? `?${qs}` : '';
+  }
+
+  async subscribeToNetworkAnalyticsUpdated(handler: (payload: any) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<any>('network_analytics_updated', handler);
+  }
+
+  async subscribeToNetworkAnalyticsReportReady(handler: (report: NetworkAnalyticsReport) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<NetworkAnalyticsReport>('network_analytics_report_ready', handler);
+  }
+
+  async subscribeToPcapAnalysisStarted(handler: (payload: any) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<any>('pcap_analysis_started', handler);
+  }
+
+  async subscribeToPcapAnalysisProgress(handler: (progress: PcapAnalysisProgress) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<PcapAnalysisProgress>('pcap_analysis_progress', handler);
+  }
+
+  async subscribeToPcapAnalysisCompleted(handler: (meta: PcapFileMetadata) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<PcapFileMetadata>('pcap_analysis_completed', handler);
+  }
+
+  async subscribeToPcapAnalysisCancelled(handler: (message: string) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<string>('pcap_analysis_cancelled', handler);
+  }
+
+  async subscribeToPcapAnalysisError(handler: (error: string) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<string>('pcap_analysis_error', handler);
+  }
+
+  async subscribeToPcapExportProgress(handler: (progress: PacketExportProgress) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<PacketExportProgress>('pcap_export_progress', handler);
+  }
+
+  async getNetworkAnalyticsOverview(filter?: AnalyticsFilterQuery): Promise<NetworkAnalyticsOverview> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkAnalyticsOverview>('get_network_analytics_overview', {
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch(`/api/network/analytics/overview${this.buildAnalyticsQueryParams(filter)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to load network analytics overview');
+    return data;
+  }
+
+  async getNetworkAnalyticsTraffic(filter?: AnalyticsFilterQuery): Promise<NetworkTrafficAnalytics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkTrafficAnalytics>('get_network_analytics_traffic', {
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch(`/api/network/analytics/traffic${this.buildAnalyticsQueryParams(filter)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to load traffic analytics');
+    return data;
+  }
+
+  async getNetworkAnalyticsTrafficSeries(filter?: AnalyticsFilterQuery): Promise<NetworkTrafficSeries> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkTrafficSeries>('get_network_analytics_traffic_series', {
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch(`/api/network/analytics/traffic/series${this.buildAnalyticsQueryParams(filter)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to load traffic series');
+    return data;
+  }
+
+  async getNetworkAnalyticsProtocols(filter?: AnalyticsFilterQuery): Promise<NetworkProtocolStatistics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkProtocolStatistics>('get_network_analytics_protocols', {
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch(`/api/network/analytics/protocols${this.buildAnalyticsQueryParams(filter)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to load protocol analytics');
+    return data;
+  }
+
+  async getNetworkAnalyticsApplications(filter?: AnalyticsFilterQuery): Promise<NetworkApplicationAnalytics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkApplicationAnalytics>('get_network_analytics_applications', {
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch(`/api/network/analytics/applications${this.buildAnalyticsQueryParams(filter)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to load application analytics');
+    return data;
+  }
+
+  async getNetworkAnalyticsEndpoints(filter?: AnalyticsFilterQuery): Promise<NetworkEndpointAnalytics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkEndpointAnalytics>('get_network_analytics_endpoints', {
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch(`/api/network/analytics/endpoints${this.buildAnalyticsQueryParams(filter)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to load endpoint analytics');
+    return data;
+  }
+
+  async getNetworkAnalyticsDns(filter?: AnalyticsFilterQuery): Promise<NetworkDnsAnalytics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkDnsAnalytics>('get_network_analytics_dns', {
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch(`/api/network/analytics/dns${this.buildAnalyticsQueryParams(filter)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to load DNS analytics');
+    return data;
+  }
+
+  async getNetworkAnalyticsDevices(filter?: AnalyticsFilterQuery): Promise<NetworkDeviceAnalytics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkDeviceAnalytics>('get_network_analytics_devices', {
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch(`/api/network/analytics/devices${this.buildAnalyticsQueryParams(filter)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to load device analytics');
+    return data;
+  }
+
+  async getNetworkAnalyticsWifi(filter?: AnalyticsFilterQuery): Promise<NetworkWifiAnalytics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkWifiAnalytics>('get_network_analytics_wifi', {
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch(`/api/network/analytics/wifi${this.buildAnalyticsQueryParams(filter)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to load Wi-Fi analytics');
+    return data;
+  }
+
+  async getNetworkAnalyticsQuality(filter?: AnalyticsFilterQuery): Promise<NetworkQualityAnalytics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkQualityAnalytics>('get_network_analytics_quality', {
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch(`/api/network/analytics/quality${this.buildAnalyticsQueryParams(filter)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to load quality analytics');
+    return data;
+  }
+
+  async getNetworkAnalyticsConversations(filter?: AnalyticsFilterQuery): Promise<NetworkConversation[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkConversation[]>('get_network_analytics_conversations', {
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch(`/api/network/analytics/conversations${this.buildAnalyticsQueryParams(filter)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to load analytics conversations');
+    return data;
+  }
+
+  async getNetworkAnalyticsTimeline(filter?: AnalyticsFilterQuery): Promise<NetworkTimelinePoint[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkTimelinePoint[]>('get_network_analytics_timeline', {
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch(`/api/network/analytics/timeline${this.buildAnalyticsQueryParams(filter)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to load analytics timeline');
+    return data;
+  }
+
+  async getNetworkAnalyticsCoverage(filter?: AnalyticsFilterQuery): Promise<NetworkAnalyticsCoverage> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkAnalyticsCoverage>('get_network_analytics_coverage', {
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch(`/api/network/analytics/coverage${this.buildAnalyticsQueryParams(filter)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to load monitoring coverage');
+    return data;
+  }
+
+  async generateNetworkAnalyticsReport(request: NetworkAnalyticsReportRequest): Promise<NetworkAnalyticsReport> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkAnalyticsReport>('generate_network_analytics_report', {
+        request,
+      });
+    }
+    const res = await fetch('/api/network/analytics/reports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed generating report');
+    return data;
+  }
+
+  async listNetworkAnalyticsReports(): Promise<NetworkAnalyticsReport[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkAnalyticsReport[]>('list_network_analytics_reports');
+    }
+    const res = await fetch('/api/network/analytics/reports');
+    if (!res.ok) throw new Error('Failed loading analytics reports');
+    return await res.json();
+  }
+
+  async exportNetworkAnalyticsSection(
+    section: string,
+    format: 'json' | 'csv' | 'markdown',
+    filePath?: string,
+    filter?: AnalyticsFilterQuery
+  ): Promise<NetworkAnalyticsExportResult> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkAnalyticsExportResult>('export_network_analytics_section', {
+        section,
+        format,
+        filePath: filePath ?? null,
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch('/api/network/analytics/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ section, format, filePath: filePath ?? null, filter: filter ?? null }),
+    });
+    const data: NetworkAnalyticsExportResult = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error(data?.error || 'Failed exporting analytics section');
+    }
+    if (!filePath && data.content != null && typeof document !== 'undefined') {
+      const ext = format === 'markdown' ? 'md' : format;
+      const mime = format === 'csv' ? 'text/csv;charset=utf-8' : format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8';
+      const blob = new Blob([data.content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `sysmon-analytics-${section}-${new Date().toISOString().replace(/[:.]/g, '-')}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+    return data;
+  }
+
+  async getNetworkAnalyticsSettings(): Promise<NetworkAnalyticsSettings> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkAnalyticsSettings>('get_network_analytics_settings');
+    }
+    const res = await fetch('/api/network/analytics/settings');
+    if (!res.ok) throw new Error('Failed fetching analytics settings');
+    return await res.json();
+  }
+
+  async updateNetworkAnalyticsSettings(settings: NetworkAnalyticsSettings): Promise<NetworkAnalyticsSettings> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkAnalyticsSettings>('update_network_analytics_settings', { settings });
+    }
+    const res = await fetch('/api/network/analytics/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed saving analytics settings');
+    return data;
+  }
+
+  async listSavedNetworkFilters(scope?: 'analytics' | 'pcap'): Promise<SavedNetworkFilter[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SavedNetworkFilter[]>('list_saved_network_filters', {
+        scope: scope ?? null,
+      });
+    }
+    const qs = scope ? `?scope=${encodeURIComponent(scope)}` : '';
+    const res = await fetch(`/api/network/analytics/filters${qs}`);
+    if (!res.ok) throw new Error('Failed fetching saved filters');
+    return await res.json();
+  }
+
+  async saveNetworkFilter(
+    name: string,
+    scope: 'analytics' | 'pcap',
+    description: string,
+    filter: PcapFilter
+  ): Promise<SavedNetworkFilter> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<SavedNetworkFilter>('save_network_filter', {
+        name,
+        scope,
+        description,
+        filter,
+      });
+    }
+    const res = await fetch('/api/network/analytics/filters', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, scope, description, filter }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed saving filter preset');
+    return data;
+  }
+
+  async deleteSavedNetworkFilter(id: string): Promise<boolean> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<boolean>('delete_saved_network_filter', { id });
+    }
+    const res = await fetch(`/api/network/analytics/filters/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const data = await res.json();
+    return Boolean(data?.removed);
+  }
+
+  async clearNetworkAnalyticsHistory(): Promise<void> {
+    if (this.isTauriAvailable()) {
+      await invokeTauriCommand<void>('clear_network_analytics_history');
+      return;
+    }
+    await fetch('/api/network/analytics/history', { method: 'DELETE' });
+  }
+
+  async loadPcapFile(filePath: string): Promise<PcapFileMetadata> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PcapFileMetadata>('load_pcap_file', { filePath });
+    }
+    const res = await fetch('/api/network/pcap/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filePath }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed opening PCAP file');
+    return data;
+  }
+
+  async uploadPcapFile(file: File): Promise<PcapFileMetadata> {
+    if (this.isTauriAvailable() && (file as any).path) {
+      return await this.loadPcapFile(String((file as any).path));
+    }
+    const buf = await file.arrayBuffer();
+    const res = await fetch('/api/network/pcap/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-File-Name': encodeURIComponent(file.name || 'capture.pcap'),
+      },
+      body: buf,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed parsing PCAP file');
+    return data;
+  }
+
+  async cancelPcapAnalysis(): Promise<void> {
+    if (this.isTauriAvailable()) {
+      await invokeTauriCommand<void>('cancel_pcap_analysis');
+      return;
+    }
+    await fetch('/api/network/pcap/cancel', { method: 'POST' });
+  }
+
+  async getPcapAnalysisStatus(captureId?: string): Promise<PcapAnalysisStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PcapAnalysisStatus>('get_pcap_analysis_status', {
+        captureId: captureId ?? null,
+      });
+    }
+    const qs = captureId ? `?captureId=${encodeURIComponent(captureId)}` : '';
+    const res = await fetch(`/api/network/pcap/status${qs}`);
+    if (!res.ok) throw new Error('Failed reading PCAP analysis status');
+    return await res.json();
+  }
+
+  async getPcapFileMetadata(captureId?: string): Promise<PcapFileMetadata | null> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PcapFileMetadata | null>('get_pcap_file_metadata', {
+        captureId: captureId ?? null,
+      });
+    }
+    const qs = captureId ? `?captureId=${encodeURIComponent(captureId)}` : '';
+    const res = await fetch(`/api/network/pcap/metadata${qs}`);
+    if (!res.ok) return null;
+    return await res.json();
+  }
+
+  async getRecentPcapFiles(): Promise<PcapFileMetadata[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PcapFileMetadata[]>('get_recent_pcap_files');
+    }
+    const res = await fetch('/api/network/pcap/recent');
+    if (!res.ok) return [];
+    return await res.json();
+  }
+
+  async validatePcapFilter(
+    captureId: string | undefined,
+    filter: PcapFilter
+  ): Promise<PcapFilterValidationResult> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PcapFilterValidationResult>('validate_pcap_filter', {
+        captureId: captureId ?? null,
+        filter,
+      });
+    }
+    const res = await fetch('/api/network/pcap/filter/validate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ captureId: captureId ?? null, filter }),
+    });
+    return await res.json();
+  }
+
+  async getPcapPackets(
+    captureId?: string,
+    filter?: PcapFilter,
+    offset = 0,
+    limit = 200,
+    sortBy = 'id',
+    sortOrder: 'asc' | 'desc' = 'asc'
+  ): Promise<PcapPacketPage> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PcapPacketPage>('get_pcap_packets', {
+        captureId: captureId ?? null,
+        filter: filter ?? null,
+        offset,
+        limit,
+        sortBy,
+        sortOrder,
+      });
+    }
+    const res = await fetch('/api/network/pcap/packets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ captureId: captureId ?? null, filter: filter ?? null, offset, limit, sortBy, sortOrder }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed loading PCAP packets');
+    return data;
+  }
+
+  async getPcapPacketDetails(captureId: string | undefined, packetId: number): Promise<PcapPacketDetails> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PcapPacketDetails>('get_pcap_packet_details', {
+        captureId: captureId ?? null,
+        packetId,
+      });
+    }
+    const qs = captureId ? `?captureId=${encodeURIComponent(captureId)}` : '';
+    const res = await fetch(`/api/network/pcap/packets/${packetId}${qs}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed loading packet details');
+    return data;
+  }
+
+  async getPcapConversations(captureId?: string): Promise<PcapConversation[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PcapConversation[]>('get_pcap_conversations', {
+        captureId: captureId ?? null,
+      });
+    }
+    const qs = captureId ? `?captureId=${encodeURIComponent(captureId)}` : '';
+    const res = await fetch(`/api/network/pcap/conversations${qs}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed loading conversations');
+    return data;
+  }
+
+  async getPcapStatistics(captureId?: string, filter?: PcapFilter): Promise<PcapStatistics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PcapStatistics>('get_pcap_statistics', {
+        captureId: captureId ?? null,
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch('/api/network/pcap/statistics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ captureId: captureId ?? null, filter: filter ?? null }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed loading PCAP statistics');
+    return data;
+  }
+
+  async exportPcapSubset(options: PcapExportOptions, filter?: PcapFilter): Promise<PcapExportResult> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<PcapExportResult>('export_pcap_subset', {
+        options,
+        filter: filter ?? null,
+      });
+    }
+    const res = await fetch('/api/network/pcap/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ options, filter: filter ?? null }),
+    });
+    if (options.filePath && (options.filePath.includes('/') || options.filePath.includes('\\'))) {
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Failed exporting PCAP');
+      return data;
+    }
+    if (!res.ok) {
+      const errData = await res.json().catch(() => null);
+      throw new Error(errData?.error || 'Failed exporting PCAP');
+    }
+    const count = Number(res.headers.get('X-Export-Count') || '0');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `sysmon-pcap-export-${options.scope}-${new Date().toISOString().replace(/[:.]/g, '-')}.${options.format}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return {
+      success: true,
+      format: options.format,
+      scope: options.scope,
+      filePath: a.download,
+      exportedCount: count,
+      bytesWritten: blob.size,
+      error: null,
+    };
+  }
+
+  async closePcapCapture(captureId?: string): Promise<void> {
+    if (this.isTauriAvailable()) {
+      await invokeTauriCommand<void>('close_pcap_capture', { captureId: captureId ?? null });
+      return;
+    }
+    const qs = captureId ? `?captureId=${encodeURIComponent(captureId)}` : '';
+    await fetch(`/api/network/pcap/capture${qs}`, { method: 'DELETE' });
   }
 
   async pingTarget(target: string, port?: number): Promise<PingResult> {

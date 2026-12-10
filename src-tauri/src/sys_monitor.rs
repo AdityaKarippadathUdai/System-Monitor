@@ -55,6 +55,23 @@ use crate::network::speed_test::models::{
     SpeedTestProgress, SpeedTestServer,
 };
 use crate::network::speed_test::SpeedTestEngine;
+use crate::network::analytics::collector::{resolve_window, AnalyticsInputBundle};
+use crate::network::analytics::models::{
+    AnalyticsFilterQuery, NetworkAnalyticsCoverage, NetworkAnalyticsExportResult,
+    NetworkAnalyticsOverview, NetworkAnalyticsReport, NetworkAnalyticsReportRequest,
+    NetworkAnalyticsSettings, NetworkAnalyticsSnapshot, NetworkApplicationAnalytics,
+    NetworkConversation, NetworkDeviceAnalytics, NetworkDnsAnalytics, NetworkEndpointAnalytics,
+    NetworkProtocolStatistics, NetworkQualityAnalytics, NetworkTimelinePoint,
+    NetworkTrafficAnalytics, NetworkTrafficSeries, NetworkWifiAnalytics, SavedFilterPayload,
+    SavedNetworkFilter,
+};
+use crate::network::analytics::NetworkAnalyticsEngine;
+use crate::network::pcap_analysis::models::{
+    PcapAnalysisProgress, PcapAnalysisStatus, PcapConversation, PcapExportOptions,
+    PcapExportResult, PcapFileMetadata, PcapFilter, PcapFilterValidationResult, PcapPacketDetails,
+    PcapPacketPage, PcapStatistics,
+};
+use crate::network::pcap_analysis::PcapAnalysisEngine;
 use crate::network::{AdvancedNetworkMonitor, NetworkMonitor, NetworkStreamPayload};
 use crate::platform::{build_system_info, collect_static_platform_info, PlatformStaticInfo};
 use crate::processes::ProcessMonitor;
@@ -80,6 +97,8 @@ pub struct MonitorEngine {
     security: Mutex<SecurityMonitorManager>,
     pub speed_test: Arc<SpeedTestEngine>,
     pub device_discovery: Arc<DeviceDiscoveryEngine>,
+    pub analytics: Arc<NetworkAnalyticsEngine>,
+    pub pcap_analysis: Arc<PcapAnalysisEngine>,
     process_monitor: Mutex<ProcessMonitor>,
     static_platform: PlatformStaticInfo,
     boot_time_secs: u64,
@@ -115,6 +134,8 @@ impl MonitorEngine {
             security: Mutex::new(SecurityMonitorManager::new()),
             speed_test: Arc::new(SpeedTestEngine::new()),
             device_discovery: Arc::new(DeviceDiscoveryEngine::new()),
+            analytics: Arc::new(NetworkAnalyticsEngine::new()),
+            pcap_analysis: Arc::new(PcapAnalysisEngine::new()),
             process_monitor: Mutex::new(ProcessMonitor::new()),
             static_platform,
             boot_time_secs,
@@ -1387,5 +1408,407 @@ impl MonitorEngine {
 
     pub fn set_device_discovery_interface(&self, interface_name: String) -> String {
         self.device_discovery.set_selected_interface(interface_name)
+    }
+
+    // =========================================================================
+    // Phase 10: Network Analytics & PCAP Analysis Helpers
+    // =========================================================================
+
+    pub fn collect_analytics_bundle(
+        &self,
+        filter: &Option<AnalyticsFilterQuery>,
+    ) -> AnalyticsInputBundle {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let window = resolve_window(filter, now_ms);
+
+        let (
+            overview,
+            interfaces,
+            history_points_current,
+            history_points_prev,
+            connections,
+            connection_events,
+            processes,
+            apps_current,
+            attribution_status,
+            capabilities,
+            default_iface,
+            default_virt,
+        ) = {
+            let adv = self.advanced_network.lock().unwrap();
+            let req_iface = filter
+                .as_ref()
+                .and_then(|f| f.interface_name.as_deref())
+                .filter(|s| !s.trim().is_empty());
+            let (def_iface, def_virt) = adv.get_selected_interface_and_virtual();
+            let iface = req_iface.unwrap_or(def_iface.as_str());
+            (
+                adv.get_cached_overview(),
+                adv.get_cached_interfaces(),
+                adv.get_history_window(window.start_ms, window.end_ms, Some(iface)),
+                adv.get_history_window(window.prev_start_ms, window.prev_end_ms, Some(iface)),
+                adv.get_cached_connections(),
+                adv.get_all_connection_events(),
+                adv.get_cached_processes(),
+                adv.get_apps_window(window.start_ms, window.end_ms),
+                adv.get_cached_attribution_status(),
+                adv.get_cached_capabilities(),
+                iface.to_string(),
+                filter
+                    .as_ref()
+                    .and_then(|f| f.include_virtual)
+                    .unwrap_or(def_virt),
+            )
+        };
+
+        let (packet_status, packet_stats, packet_recent) = {
+            let mut pm = self.packet_capture.lock().unwrap();
+            let _ = pm.drain_events();
+            (
+                pm.get_status(),
+                pm.get_statistics(Some(3600)),
+                pm.get_filtered_packets(Some(1000)),
+            )
+        };
+
+        let (wifi_caps, wifi_conn, wifi_networks, wifi_signal_history, wifi_bands, wifi_channels, wifi_history) = {
+            let mut w = self.wifi.lock().unwrap();
+            (
+                w.get_capabilities(false),
+                w.get_connection(&interfaces, None),
+                w.get_networks(),
+                w.get_signal_history(Some(3600), &interfaces),
+                w.get_band_statistics(),
+                w.get_channel_analysis(),
+                w.get_history(Some("30d")),
+            )
+        };
+
+        let (dns_status, dns_servers, dns_stats, dns_queries) = {
+            let mut d = self.dns.lock().unwrap();
+            (
+                d.get_status(&interfaces),
+                d.get_server_configuration(&interfaces),
+                d.get_statistics(&interfaces),
+                d.get_queries(&DnsQueryFilter {
+                    limit: Some(2000),
+                    ..Default::default()
+                }),
+            )
+        };
+
+        let (security_stats, security_alerts, security_endpoints, listening_sockets) = {
+            let sec = self.security.lock().unwrap();
+            (
+                sec.get_overview().statistics,
+                sec.get_alerts(None),
+                sec.get_monitored_endpoints(),
+                sec.get_listening_ports_snapshot().listening_ports,
+            )
+        };
+
+        let speed_dashboard = self.get_network_quality_dashboard(Some(window.label.clone()));
+        let speed_history = self.speed_test.get_history("30d");
+
+        let device_stats = self.device_discovery.get_statistics();
+        let device_list = self.device_discovery.get_devices(None);
+        let device_history = self.device_discovery.get_history(Some("30d"), None);
+
+        let (snapshots_current, snapshots_prev, retention_days) =
+            self.analytics.snapshots_for_bundle(&window, &default_iface);
+
+        AnalyticsInputBundle {
+            now_ms,
+            window,
+            selected_interface: default_iface,
+            include_virtual: default_virt,
+            overview,
+            interfaces,
+            history_points_current,
+            history_points_prev,
+            connections,
+            listening_sockets,
+            connection_events,
+            processes,
+            apps_current,
+            attribution_status,
+            capabilities,
+            packet_status,
+            packet_stats,
+            packet_recent,
+            wifi_caps,
+            wifi_conn,
+            wifi_networks,
+            wifi_signal_history,
+            wifi_bands,
+            wifi_channels,
+            wifi_history,
+            dns_status,
+            dns_servers,
+            dns_stats,
+            dns_queries,
+            security_stats,
+            security_alerts,
+            security_endpoints,
+            speed_dashboard,
+            speed_history,
+            device_stats,
+            device_list,
+            device_history,
+            snapshots_current,
+            snapshots_prev,
+            retention_days,
+        }
+    }
+
+    pub fn maybe_record_analytics_snapshot(&self) -> bool {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let bundle = self.collect_analytics_bundle(&None);
+        let ov = &bundle.overview;
+        let snap = NetworkAnalyticsSnapshot {
+            bucket_ts_ms: now_ms,
+            interface_name: bundle.selected_interface.clone(),
+            download_bytes_sec: ov.as_ref().map(|o| o.download_speed_bytes_sec).unwrap_or(0),
+            upload_bytes_sec: ov.as_ref().map(|o| o.upload_speed_bytes_sec).unwrap_or(0),
+            downloaded_delta_bytes: ov
+                .as_ref()
+                .map(|o| o.download_speed_bytes_sec.saturating_mul(60))
+                .unwrap_or(0),
+            uploaded_delta_bytes: ov
+                .as_ref()
+                .map(|o| o.upload_speed_bytes_sec.saturating_mul(60))
+                .unwrap_or(0),
+            active_connections: bundle.connections.len(),
+            dns_queries: bundle.dns_queries.len() as u64,
+            dns_avg_latency_ms: bundle.dns_stats.avg_response_time_ms,
+            security_alerts: bundle.security_stats.active_alerts,
+            quality_score: bundle.speed_dashboard.quality_score.score,
+            latency_ms: bundle.speed_dashboard.latency_stats.current_ms,
+            wifi_signal_dbm: bundle.wifi_conn.rssi_dbm,
+            online_devices: Some(bundle.device_stats.online_count),
+        };
+        self.analytics.maybe_record_snapshot(snap)
+    }
+
+    pub fn get_analytics_overview(&self, filter: Option<AnalyticsFilterQuery>) -> NetworkAnalyticsOverview {
+        let compare = filter.as_ref().and_then(|f| f.compare_previous).unwrap_or(true);
+        let bundle = self.collect_analytics_bundle(&filter);
+        self.analytics.get_overview(&bundle, compare)
+    }
+
+    pub fn get_analytics_traffic(&self, filter: Option<AnalyticsFilterQuery>) -> NetworkTrafficAnalytics {
+        let compare = filter.as_ref().and_then(|f| f.compare_previous).unwrap_or(true);
+        let bundle = self.collect_analytics_bundle(&filter);
+        self.analytics.get_traffic(&bundle, compare)
+    }
+
+    pub fn get_analytics_traffic_series(&self, filter: Option<AnalyticsFilterQuery>) -> NetworkTrafficSeries {
+        let bundle = self.collect_analytics_bundle(&filter);
+        self.analytics.get_traffic_series(&bundle)
+    }
+
+    pub fn get_analytics_protocols(&self, filter: Option<AnalyticsFilterQuery>) -> NetworkProtocolStatistics {
+        let bundle = self.collect_analytics_bundle(&filter);
+        self.analytics.get_protocols(&bundle)
+    }
+
+    pub fn get_analytics_applications(&self, filter: Option<AnalyticsFilterQuery>) -> NetworkApplicationAnalytics {
+        let bundle = self.collect_analytics_bundle(&filter);
+        self.analytics.get_applications(&bundle)
+    }
+
+    pub fn get_analytics_endpoints(&self, filter: Option<AnalyticsFilterQuery>) -> NetworkEndpointAnalytics {
+        let bundle = self.collect_analytics_bundle(&filter);
+        self.analytics.get_endpoints(&bundle)
+    }
+
+    pub fn get_analytics_dns(&self, filter: Option<AnalyticsFilterQuery>) -> NetworkDnsAnalytics {
+        let bundle = self.collect_analytics_bundle(&filter);
+        self.analytics.get_dns(&bundle)
+    }
+
+    pub fn get_analytics_devices(&self, filter: Option<AnalyticsFilterQuery>) -> NetworkDeviceAnalytics {
+        let bundle = self.collect_analytics_bundle(&filter);
+        self.analytics.get_devices(&bundle)
+    }
+
+    pub fn get_analytics_wifi(&self, filter: Option<AnalyticsFilterQuery>) -> NetworkWifiAnalytics {
+        let bundle = self.collect_analytics_bundle(&filter);
+        self.analytics.get_wifi(&bundle)
+    }
+
+    pub fn get_analytics_quality(&self, filter: Option<AnalyticsFilterQuery>) -> NetworkQualityAnalytics {
+        let bundle = self.collect_analytics_bundle(&filter);
+        self.analytics.get_quality(&bundle)
+    }
+
+    pub fn get_analytics_conversations(&self, filter: Option<AnalyticsFilterQuery>) -> Vec<NetworkConversation> {
+        let bundle = self.collect_analytics_bundle(&filter);
+        self.analytics.get_conversations(&bundle)
+    }
+
+    pub fn get_analytics_timeline(&self, filter: Option<AnalyticsFilterQuery>) -> Vec<NetworkTimelinePoint> {
+        let bundle = self.collect_analytics_bundle(&filter);
+        self.analytics.get_timeline(&bundle)
+    }
+
+    pub fn get_analytics_coverage(&self, filter: Option<AnalyticsFilterQuery>) -> NetworkAnalyticsCoverage {
+        let bundle = self.collect_analytics_bundle(&filter);
+        self.analytics.get_coverage(&bundle)
+    }
+
+    pub fn generate_analytics_report(&self, req: NetworkAnalyticsReportRequest) -> Result<NetworkAnalyticsReport, String> {
+        let bundle = self.collect_analytics_bundle(&req.filter);
+        self.analytics.generate_report(&bundle, &req)
+    }
+
+    pub fn list_analytics_reports(&self) -> Vec<NetworkAnalyticsReport> {
+        self.analytics.list_reports()
+    }
+
+    pub fn export_analytics_section(
+        &self,
+        section: String,
+        format: String,
+        file_path: Option<String>,
+        filter: Option<AnalyticsFilterQuery>,
+    ) -> Result<NetworkAnalyticsExportResult, String> {
+        let bundle = self.collect_analytics_bundle(&filter);
+        self.analytics.export_section(&bundle, &section, &format, file_path.as_deref())
+    }
+
+    pub fn get_analytics_settings(&self) -> NetworkAnalyticsSettings {
+        self.analytics.settings()
+    }
+
+    pub fn update_analytics_settings(&self, settings: NetworkAnalyticsSettings) -> NetworkAnalyticsSettings {
+        self.analytics.update_settings(settings)
+    }
+
+    pub fn list_saved_filters(&self, scope: Option<String>) -> Vec<SavedNetworkFilter> {
+        self.analytics.list_saved_filters(scope.as_deref())
+    }
+
+    pub fn save_network_filter(
+        &self,
+        name: String,
+        scope: String,
+        description: String,
+        filter: SavedFilterPayload,
+    ) -> SavedNetworkFilter {
+        self.analytics.save_filter(name, scope, description, filter)
+    }
+
+    pub fn delete_saved_filter(&self, id: String) -> bool {
+        self.analytics.delete_filter(&id)
+    }
+
+    pub fn clear_analytics_history(&self) {
+        self.analytics.clear_history();
+    }
+
+    pub fn load_pcap_file<F: FnMut(PcapAnalysisProgress)>(
+        &self,
+        file_path: String,
+        on_progress: F,
+    ) -> Result<PcapFileMetadata, String> {
+        let settings = self.analytics.settings();
+        let meta = self.pcap_analysis.load_file(
+            &file_path,
+            settings.pcap_max_file_size_mb,
+            settings.pcap_max_packets,
+            settings.pcap_max_memory_mb,
+            on_progress,
+        )?;
+        if let Ok(val) = serde_json::to_value(&meta) {
+            self.analytics.record_pcap_metadata(val);
+        }
+        Ok(meta)
+    }
+
+    pub fn cancel_pcap_analysis(&self) {
+        self.pcap_analysis.request_cancel();
+    }
+
+    pub fn get_pcap_status(&self, capture_id: Option<String>) -> PcapAnalysisStatus {
+        self.pcap_analysis.get_status(capture_id.as_deref())
+    }
+
+    pub fn get_pcap_metadata(&self, capture_id: Option<String>) -> Option<PcapFileMetadata> {
+        self.pcap_analysis.get_metadata(capture_id.as_deref())
+    }
+
+    pub fn get_recent_pcaps(&self) -> Vec<serde_json::Value> {
+        self.analytics.recent_pcap_metadata()
+    }
+
+    pub fn validate_pcap_filter(
+        &self,
+        capture_id: Option<String>,
+        filter: PcapFilter,
+    ) -> PcapFilterValidationResult {
+        self.pcap_analysis.validate_filter(capture_id.as_deref(), &filter)
+    }
+
+    pub fn get_pcap_packets(
+        &self,
+        capture_id: Option<String>,
+        filter: Option<PcapFilter>,
+        offset: usize,
+        limit: usize,
+        sort_by: Option<String>,
+        sort_order: Option<String>,
+    ) -> Result<PcapPacketPage, String> {
+        self.pcap_analysis
+            .get_packets(capture_id.as_deref(), filter, offset, limit, sort_by, sort_order)
+    }
+
+    pub fn get_pcap_packet_details(
+        &self,
+        capture_id: Option<String>,
+        packet_id: u64,
+    ) -> Result<PcapPacketDetails, String> {
+        self.pcap_analysis.get_packet_details(capture_id.as_deref(), packet_id)
+    }
+
+    pub fn get_pcap_conversations(&self, capture_id: Option<String>) -> Vec<PcapConversation> {
+        self.pcap_analysis.get_conversations(capture_id.as_deref())
+    }
+
+    pub fn get_pcap_statistics(
+        &self,
+        capture_id: Option<String>,
+        filter: Option<PcapFilter>,
+    ) -> Result<PcapStatistics, String> {
+        self.pcap_analysis
+            .get_statistics(capture_id.as_deref(), filter.as_ref())
+    }
+
+    pub fn export_pcap_subset<F>(
+        &self,
+        options: PcapExportOptions,
+        filter: Option<PcapFilter>,
+        on_progress: F,
+    ) -> Result<PcapExportResult, String>
+    where
+        F: FnMut(PacketExportProgress),
+    {
+        self.pcap_analysis
+            .export_capture(&options, filter.as_ref(), on_progress)
+    }
+
+    pub fn close_pcap_capture(&self, capture_id: Option<String>) {
+        self.pcap_analysis.close_capture(capture_id.as_deref());
+    }
+
+    pub fn shutdown_analytics_and_pcap(&self) {
+        self.pcap_analysis.request_cancel();
+        self.analytics.flush();
     }
 }

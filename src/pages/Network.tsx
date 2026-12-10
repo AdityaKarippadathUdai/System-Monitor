@@ -17,6 +17,7 @@ import {
   Shield,
   Gauge,
   Radar,
+  BarChart3,
 } from 'lucide-react';
 import { useNetworkStore } from '../stores/network-store';
 import { useApplicationNetworkStore } from '../stores/application-network-store';
@@ -27,6 +28,7 @@ import { useDnsStore } from '../stores/dns-store';
 import { useSecurityStore } from '../stores/security-store';
 import { useSpeedTestStore } from '../stores/speed-test-store';
 import { useDeviceDiscoveryStore } from '../stores/device-discovery-store';
+import { useNetworkAnalyticsStore } from '../stores/analytics-store';
 import { systemMonitorService } from '../services/systemMonitor';
 import { NetworkOverviewCards } from '../components/network/NetworkOverviewCards';
 import { NetworkTrafficChart } from '../components/network/NetworkTrafficChart';
@@ -45,6 +47,7 @@ import { DnsMonitorPage } from '../components/network/dns/DnsMonitorPage';
 import { SecurityPage } from '../components/network/security/SecurityPage';
 import { SpeedTestPage } from '../components/network/speed-test/SpeedTestPage';
 import { DevicesPage } from '../components/network/devices/DevicesPage';
+import { AnalyticsPage } from '../components/network/analytics/AnalyticsPage';
 
 const INTERVAL_OPTIONS = [
   { label: '500 ms', value: 500 },
@@ -200,6 +203,11 @@ export const NetworkPage: React.FC = () => {
     applyDeviceEvent: applyDeviceStatusEvent,
     applyHistoryUpdated: applyDeviceHistoryUpdated,
   } = useDeviceDiscoveryStore();
+
+  const {
+    refreshActiveSection: refreshAnalyticsSection,
+    setPcapProgress: setAnalyticsPcapProgress,
+  } = useNetworkAnalyticsStore();
 
   useEffect(() => {
     let unlistenNet: (() => void) | null = null;
@@ -801,6 +809,33 @@ export const NetworkPage: React.FC = () => {
     applyDeviceHistoryUpdated,
   ]);
 
+  // Phase 10: Network Analytics & PCAP event subscriptions
+  useEffect(() => {
+    if (!systemMonitorService.isTauriAvailable()) return;
+    let cancelled = false;
+    let unlistenPcapProgress: (() => void) | null = null;
+    let unlistenAnalyticsUpdated: (() => void) | null = null;
+
+    const attachAnalytics = async () => {
+      unlistenPcapProgress = await systemMonitorService.subscribeToPcapAnalysisProgress((p) => {
+        if (!cancelled) setAnalyticsPcapProgress(p);
+      });
+      unlistenAnalyticsUpdated = await systemMonitorService.subscribeToNetworkAnalyticsUpdated(() => {
+        if (!cancelled && activeTab === 'analytics') {
+          void refreshAnalyticsSection();
+        }
+      });
+    };
+
+    void attachAnalytics();
+
+    return () => {
+      cancelled = true;
+      if (unlistenPcapProgress) unlistenPcapProgress();
+      if (unlistenAnalyticsUpdated) unlistenAnalyticsUpdated();
+    };
+  }, [activeTab, refreshAnalyticsSection, setAnalyticsPcapProgress]);
+
   const lastUpdatedText = lastUpdated
     ? new Date(lastUpdated).toLocaleTimeString([], {
         hour12: false,
@@ -1018,6 +1053,23 @@ export const NetworkPage: React.FC = () => {
                     : ''}
                 </span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('analytics');
+                  if (selectedPid !== null) void selectApplication(null);
+                  if (inspectedInterfaceName !== null) void inspectInterface(null);
+                  if (selectedConnectionId !== null) void selectConnection(null);
+                }}
+                className={`px-2.5 py-1 text-[11px] font-mono-num rounded inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'analytics'
+                    ? 'bg-[#162230] text-cyan-300 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <BarChart3 className="w-3 h-3" />
+                <span>Analytics &amp; PCAP</span>
+              </button>
             </div>
 
           {/* Interface Quick Selector */}
@@ -1126,6 +1178,9 @@ export const NetworkPage: React.FC = () => {
               if (activeTab === 'devices') {
                 void refreshDeviceDashboard();
               }
+              if (activeTab === 'analytics') {
+                void refreshAnalyticsSection();
+              }
             }}
             className="px-2.5 py-1.5 rounded bg-[#101720] hover:bg-[#16202C] border border-[#1A2633] text-xs font-mono-num text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
@@ -1222,6 +1277,9 @@ export const NetworkPage: React.FC = () => {
       ) : activeTab === 'devices' ? (
         /* Phase 9: Dedicated Network Device Discovery Tab */
         <DevicesPage />
+      ) : activeTab === 'analytics' ? (
+        /* Phase 10: Network Analytics & Offline PCAP Analyzer Tab */
+        <AnalyticsPage />
       ) : (
         overview && (
           <>

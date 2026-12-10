@@ -64,7 +64,8 @@ interface ApplicationNetworkStoreState {
     | 'dns'
     | 'security'
     | 'speed-test'
-    | 'devices';
+    | 'devices'
+    | 'analytics';
   searchQuery: string;
   statusFilter: AppUsageStatusFilter;
   sortField: AppUsageSortField;
@@ -91,6 +92,7 @@ interface ApplicationNetworkStoreState {
       | 'security'
       | 'speed-test'
       | 'devices'
+      | 'analytics'
   ) => void;
   setSearchQuery: (query: string) => void;
   setStatusFilter: (filter: AppUsageStatusFilter) => void;

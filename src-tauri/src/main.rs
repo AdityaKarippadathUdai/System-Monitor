@@ -32,7 +32,8 @@ use network::models::{
 use network::packet_monitor::filters::BpfValidationResult;
 use network::packet_monitor::models::{
     PacketCaptureConfig, PacketCaptureInterface, PacketCapturePermissions, PacketCaptureStatus,
-    PacketDetails, PacketExportResult, PacketFilter, PacketMetadata, PacketStatistics,
+    PacketDetails, PacketExportProgress, PacketExportResult, PacketFilter, PacketMetadata,
+    PacketStatistics,
 };
 use network::dns::models::{
     DnsCacheInfo, DnsDiagnosticsReport, DnsDomainAnalytics, DnsDomainDetails, DnsExportResult,
@@ -63,6 +64,20 @@ use network::device_discovery::models::{
     DeviceDiscoverySettings, DeviceDiscoveryStatistics, DeviceDiscoveryStatus, DeviceExportResult,
     DeviceExportScope, DeviceFilter, DeviceHistory, DeviceUpdateInput, DiscoveryMethod,
     NetworkDevice, OuiImportResult,
+};
+use network::analytics::models::{
+    AnalyticsFilterQuery, NetworkAnalyticsCoverage, NetworkAnalyticsExportResult,
+    NetworkAnalyticsOverview, NetworkAnalyticsReport, NetworkAnalyticsReportRequest,
+    NetworkAnalyticsSettings, NetworkApplicationAnalytics, NetworkConversation,
+    NetworkDeviceAnalytics, NetworkDnsAnalytics, NetworkEndpointAnalytics,
+    NetworkProtocolStatistics, NetworkQualityAnalytics, NetworkTimelinePoint,
+    NetworkTrafficAnalytics, NetworkTrafficSeries, NetworkWifiAnalytics, SavedFilterPayload,
+    SavedNetworkFilter,
+};
+use network::pcap_analysis::models::{
+    PcapAnalysisProgress, PcapAnalysisStatus, PcapConversation, PcapExportOptions,
+    PcapExportResult, PcapFileMetadata, PcapFilter, PcapFilterValidationResult, PcapPacketDetails,
+    PcapPacketPage, PcapStatistics,
 };
 use shortcuts::GlobalShortcutManager;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1719,6 +1734,390 @@ fn set_device_discovery_interface(
     state.engine.set_device_discovery_interface(interface_name)
 }
 
+// ============================================================================
+// Phase 10: Network Analytics & PCAP Analysis Commands
+// ============================================================================
+
+#[tauri::command]
+async fn get_network_analytics_overview(
+    filter: Option<AnalyticsFilterQuery>,
+    state: State<'_, AppState>,
+) -> Result<NetworkAnalyticsOverview, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_analytics_overview(filter))
+        .await
+        .map_err(|e| format!("Failed computing analytics overview: {}", e))
+}
+
+#[tauri::command]
+async fn get_network_analytics_traffic(
+    filter: Option<AnalyticsFilterQuery>,
+    state: State<'_, AppState>,
+) -> Result<NetworkTrafficAnalytics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_analytics_traffic(filter))
+        .await
+        .map_err(|e| format!("Failed computing traffic analytics: {}", e))
+}
+
+#[tauri::command]
+async fn get_network_analytics_traffic_series(
+    filter: Option<AnalyticsFilterQuery>,
+    state: State<'_, AppState>,
+) -> Result<NetworkTrafficSeries, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_analytics_traffic_series(filter))
+        .await
+        .map_err(|e| format!("Failed computing traffic series: {}", e))
+}
+
+#[tauri::command]
+async fn get_network_analytics_protocols(
+    filter: Option<AnalyticsFilterQuery>,
+    state: State<'_, AppState>,
+) -> Result<NetworkProtocolStatistics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_analytics_protocols(filter))
+        .await
+        .map_err(|e| format!("Failed computing protocol analytics: {}", e))
+}
+
+#[tauri::command]
+async fn get_network_analytics_applications(
+    filter: Option<AnalyticsFilterQuery>,
+    state: State<'_, AppState>,
+) -> Result<NetworkApplicationAnalytics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_analytics_applications(filter))
+        .await
+        .map_err(|e| format!("Failed computing application analytics: {}", e))
+}
+
+#[tauri::command]
+async fn get_network_analytics_endpoints(
+    filter: Option<AnalyticsFilterQuery>,
+    state: State<'_, AppState>,
+) -> Result<NetworkEndpointAnalytics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_analytics_endpoints(filter))
+        .await
+        .map_err(|e| format!("Failed computing endpoint analytics: {}", e))
+}
+
+#[tauri::command]
+async fn get_network_analytics_dns(
+    filter: Option<AnalyticsFilterQuery>,
+    state: State<'_, AppState>,
+) -> Result<NetworkDnsAnalytics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_analytics_dns(filter))
+        .await
+        .map_err(|e| format!("Failed computing DNS analytics: {}", e))
+}
+
+#[tauri::command]
+async fn get_network_analytics_devices(
+    filter: Option<AnalyticsFilterQuery>,
+    state: State<'_, AppState>,
+) -> Result<NetworkDeviceAnalytics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_analytics_devices(filter))
+        .await
+        .map_err(|e| format!("Failed computing device analytics: {}", e))
+}
+
+#[tauri::command]
+async fn get_network_analytics_wifi(
+    filter: Option<AnalyticsFilterQuery>,
+    state: State<'_, AppState>,
+) -> Result<NetworkWifiAnalytics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_analytics_wifi(filter))
+        .await
+        .map_err(|e| format!("Failed computing Wi-Fi analytics: {}", e))
+}
+
+#[tauri::command]
+async fn get_network_analytics_quality(
+    filter: Option<AnalyticsFilterQuery>,
+    state: State<'_, AppState>,
+) -> Result<NetworkQualityAnalytics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_analytics_quality(filter))
+        .await
+        .map_err(|e| format!("Failed computing quality analytics: {}", e))
+}
+
+#[tauri::command]
+async fn get_network_analytics_conversations(
+    filter: Option<AnalyticsFilterQuery>,
+    state: State<'_, AppState>,
+) -> Result<Vec<NetworkConversation>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_analytics_conversations(filter))
+        .await
+        .map_err(|e| format!("Failed computing network conversations: {}", e))
+}
+
+#[tauri::command]
+async fn get_network_analytics_timeline(
+    filter: Option<AnalyticsFilterQuery>,
+    state: State<'_, AppState>,
+) -> Result<Vec<NetworkTimelinePoint>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_analytics_timeline(filter))
+        .await
+        .map_err(|e| format!("Failed computing analytics timeline: {}", e))
+}
+
+#[tauri::command]
+async fn get_network_analytics_coverage(
+    filter: Option<AnalyticsFilterQuery>,
+    state: State<'_, AppState>,
+) -> Result<NetworkAnalyticsCoverage, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_analytics_coverage(filter))
+        .await
+        .map_err(|e| format!("Failed computing monitoring coverage: {}", e))
+}
+
+#[tauri::command]
+async fn generate_network_analytics_report(
+    app: AppHandle,
+    request: NetworkAnalyticsReportRequest,
+    state: State<'_, AppState>,
+) -> Result<NetworkAnalyticsReport, String> {
+    let engine = state.engine.clone();
+    let report = tokio::task::spawn_blocking(move || engine.generate_analytics_report(request))
+        .await
+        .map_err(|e| format!("Failed generating analytics report: {}", e))??;
+    let _ = app.emit("network_analytics_report_ready", &report);
+    Ok(report)
+}
+
+#[tauri::command]
+fn list_network_analytics_reports(state: State<'_, AppState>) -> Vec<NetworkAnalyticsReport> {
+    state.engine.list_analytics_reports()
+}
+
+#[tauri::command]
+async fn export_network_analytics_section(
+    section: String,
+    format: String,
+    file_path: Option<String>,
+    filter: Option<AnalyticsFilterQuery>,
+    state: State<'_, AppState>,
+) -> Result<NetworkAnalyticsExportResult, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || {
+        engine.export_analytics_section(section, format, file_path, filter)
+    })
+    .await
+    .map_err(|e| format!("Failed exporting analytics section: {}", e))?
+}
+
+#[tauri::command]
+fn get_network_analytics_settings(state: State<'_, AppState>) -> NetworkAnalyticsSettings {
+    state.engine.get_analytics_settings()
+}
+
+#[tauri::command]
+fn update_network_analytics_settings(
+    settings: NetworkAnalyticsSettings,
+    state: State<'_, AppState>,
+) -> NetworkAnalyticsSettings {
+    state.engine.update_analytics_settings(settings)
+}
+
+#[tauri::command]
+fn list_saved_network_filters(
+    scope: Option<String>,
+    state: State<'_, AppState>,
+) -> Vec<SavedNetworkFilter> {
+    state.engine.list_saved_filters(scope)
+}
+
+#[tauri::command]
+fn save_network_filter(
+    name: String,
+    scope: String,
+    description: String,
+    filter: SavedFilterPayload,
+    state: State<'_, AppState>,
+) -> SavedNetworkFilter {
+    state
+        .engine
+        .save_network_filter(name, scope, description, filter)
+}
+
+#[tauri::command]
+fn delete_saved_network_filter(id: String, state: State<'_, AppState>) -> bool {
+    state.engine.delete_saved_filter(id)
+}
+
+#[tauri::command]
+fn clear_network_analytics_history(app: AppHandle, state: State<'_, AppState>) {
+    state.engine.clear_analytics_history();
+    let _ = app.emit("network_analytics_updated", serde_json::json!({ "cleared": true }));
+}
+
+#[tauri::command]
+async fn load_pcap_file(
+    app: AppHandle,
+    file_path: String,
+    state: State<'_, AppState>,
+) -> Result<PcapFileMetadata, String> {
+    let engine = state.engine.clone();
+    let app_handle = app.clone();
+    let _ = app.emit(
+        "pcap_analysis_started",
+        serde_json::json!({ "filePath": file_path }),
+    );
+    let result = tokio::task::spawn_blocking(move || {
+        let emit_app = app_handle.clone();
+        engine.load_pcap_file(file_path, move |progress: PcapAnalysisProgress| {
+            let _ = emit_app.emit("pcap_analysis_progress", &progress);
+        })
+    })
+    .await
+    .map_err(|e| format!("Failed joining PCAP parser task: {}", e))?;
+
+    match result {
+        Ok(meta) => {
+            let _ = app.emit("pcap_analysis_completed", &meta);
+            Ok(meta)
+        }
+        Err(err) => {
+            if err.to_ascii_lowercase().contains("cancel") {
+                let _ = app.emit("pcap_analysis_cancelled", &err);
+            } else {
+                let _ = app.emit("pcap_analysis_error", &err);
+            }
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+fn cancel_pcap_analysis(app: AppHandle, state: State<'_, AppState>) {
+    state.engine.cancel_pcap_analysis();
+    let _ = app.emit("pcap_analysis_cancelled", "Cancellation requested by user");
+}
+
+#[tauri::command]
+fn get_pcap_analysis_status(
+    capture_id: Option<String>,
+    state: State<'_, AppState>,
+) -> PcapAnalysisStatus {
+    state.engine.get_pcap_status(capture_id)
+}
+
+#[tauri::command]
+fn get_pcap_file_metadata(
+    capture_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Option<PcapFileMetadata> {
+    state.engine.get_pcap_metadata(capture_id)
+}
+
+#[tauri::command]
+fn get_recent_pcap_files(state: State<'_, AppState>) -> Vec<serde_json::Value> {
+    state.engine.get_recent_pcaps()
+}
+
+#[tauri::command]
+fn validate_pcap_filter(
+    capture_id: Option<String>,
+    filter: PcapFilter,
+    state: State<'_, AppState>,
+) -> PcapFilterValidationResult {
+    state.engine.validate_pcap_filter(capture_id, filter)
+}
+
+#[tauri::command]
+async fn get_pcap_packets(
+    capture_id: Option<String>,
+    filter: Option<PcapFilter>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    sort_by: Option<String>,
+    sort_order: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<PcapPacketPage, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || {
+        engine.get_pcap_packets(
+            capture_id,
+            filter,
+            offset.unwrap_or(0),
+            limit.unwrap_or(200).clamp(1, 2000),
+            sort_by,
+            sort_order,
+        )
+    })
+    .await
+    .map_err(|e| format!("Failed reading PCAP packets: {}", e))?
+}
+
+#[tauri::command]
+async fn get_pcap_packet_details(
+    capture_id: Option<String>,
+    packet_id: u64,
+    state: State<'_, AppState>,
+) -> Result<PcapPacketDetails, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_pcap_packet_details(capture_id, packet_id))
+        .await
+        .map_err(|e| format!("Failed decoding PCAP packet details: {}", e))?
+}
+
+#[tauri::command]
+async fn get_pcap_conversations(
+    capture_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<PcapConversation>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_pcap_conversations(capture_id))
+        .await
+        .map_err(|e| format!("Failed computing PCAP conversations: {}", e))
+}
+
+#[tauri::command]
+async fn get_pcap_statistics(
+    capture_id: Option<String>,
+    filter: Option<PcapFilter>,
+    state: State<'_, AppState>,
+) -> Result<PcapStatistics, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_pcap_statistics(capture_id, filter))
+        .await
+        .map_err(|e| format!("Failed computing PCAP statistics: {}", e))?
+}
+
+#[tauri::command]
+async fn export_pcap_subset(
+    app: AppHandle,
+    options: PcapExportOptions,
+    filter: Option<PcapFilter>,
+    state: State<'_, AppState>,
+) -> Result<PcapExportResult, String> {
+    let engine = state.engine.clone();
+    let app_handle = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let emit_app = app_handle.clone();
+        engine.export_pcap_subset(options, filter, move |progress: PacketExportProgress| {
+            let _ = emit_app.emit("pcap_export_progress", &progress);
+        })
+    })
+    .await
+    .map_err(|e| format!("Failed exporting PCAP subset: {}", e))?
+}
+
+#[tauri::command]
+fn close_pcap_capture(capture_id: Option<String>, state: State<'_, AppState>) {
+    state.engine.close_pcap_capture(capture_id);
+}
+
 #[tauri::command]
 async fn get_desktop_state(state: State<'_, AppState>) -> Result<DesktopTelemetryPayload, String> {
     let engine = state.engine.clone();
@@ -2083,6 +2482,7 @@ fn main() {
                         } else if !fq_close.swap(true, Ordering::SeqCst) {
                             shutdown_close.store(true, Ordering::SeqCst);
                             shortcuts_close.shutdown();
+                            engine_close.shutdown_analytics_and_pcap();
                             engine_close.flush_network_history();
                             desktop::windows::close_all_auxiliary_windows(&app_close);
                             app_close.exit(0);
@@ -2464,6 +2864,35 @@ fn main() {
                         }
                     }
                 });
+
+                // Phase 10 periodic Network Analytics historical snapshot collector
+                let an_app_handle = app.handle().clone();
+                let an_engine = engine.clone();
+                let an_shutdown = shutdown.clone();
+                tauri::async_runtime::spawn(async move {
+                    while !an_shutdown.load(Ordering::Relaxed) {
+                        let settings = an_engine.get_analytics_settings();
+                        let sleep_secs = settings.snapshot_interval_secs.clamp(15, 3600);
+                        tokio::time::sleep(tokio::time::Duration::from_secs(sleep_secs)).await;
+                        if an_shutdown.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if !an_engine.get_analytics_settings().enable_periodic_snapshots {
+                            continue;
+                        }
+                        let engine_ref = an_engine.clone();
+                        if let Ok(true) = tokio::task::spawn_blocking(move || {
+                            engine_ref.maybe_record_analytics_snapshot()
+                        })
+                        .await
+                        {
+                            let _ = an_app_handle.emit(
+                                "network_analytics_updated",
+                                serde_json::json!({ "recorded": true }),
+                            );
+                        }
+                    }
+                });
             }
 
             Ok(())
@@ -2613,6 +3042,40 @@ fn main() {
             import_oui_vendor_database,
             export_discovered_devices,
             set_device_discovery_interface,
+            get_network_analytics_overview,
+            get_network_analytics_traffic,
+            get_network_analytics_traffic_series,
+            get_network_analytics_protocols,
+            get_network_analytics_applications,
+            get_network_analytics_endpoints,
+            get_network_analytics_dns,
+            get_network_analytics_devices,
+            get_network_analytics_wifi,
+            get_network_analytics_quality,
+            get_network_analytics_conversations,
+            get_network_analytics_timeline,
+            get_network_analytics_coverage,
+            generate_network_analytics_report,
+            list_network_analytics_reports,
+            export_network_analytics_section,
+            get_network_analytics_settings,
+            update_network_analytics_settings,
+            list_saved_network_filters,
+            save_network_filter,
+            delete_saved_network_filter,
+            clear_network_analytics_history,
+            load_pcap_file,
+            cancel_pcap_analysis,
+            get_pcap_analysis_status,
+            get_pcap_file_metadata,
+            get_recent_pcap_files,
+            validate_pcap_filter,
+            get_pcap_packets,
+            get_pcap_packet_details,
+            get_pcap_conversations,
+            get_pcap_statistics,
+            export_pcap_subset,
+            close_pcap_capture,
             get_desktop_state,
             get_desktop_config,
             update_desktop_config,
@@ -2651,6 +3114,7 @@ fn main() {
                 let _ = state.engine.stop_packet_loss_monitor();
                 let _ = state.engine.stop_dns_monitoring();
                 let _ = state.engine.stop_packet_capture();
+                state.engine.shutdown_analytics_and_pcap();
                 state.engine.flush_network_history();
             }
         }
@@ -2663,6 +3127,7 @@ fn main() {
                 let _ = state.engine.stop_packet_loss_monitor();
                 let _ = state.engine.stop_dns_monitoring();
                 let _ = state.engine.stop_packet_capture();
+                state.engine.shutdown_analytics_and_pcap();
                 state.engine.flush_network_history();
                 desktop::windows::close_all_auxiliary_windows(app_handle);
                 state.desktop.tray.shutdown();

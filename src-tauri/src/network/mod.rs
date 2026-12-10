@@ -1,3 +1,4 @@
+pub mod analytics;
 pub mod attribution;
 pub mod connection_monitor;
 pub mod connections;
@@ -8,6 +9,7 @@ pub mod icons;
 pub mod interfaces;
 pub mod models;
 pub mod packet_monitor;
+pub mod pcap_analysis;
 pub mod processes;
 pub mod security;
 pub mod speed_test;
@@ -22,12 +24,12 @@ use connections::is_active_connection_state;
 use history::{collect_unique_remote_endpoints, NetworkHistoryStore};
 use interfaces::{collect_interfaces, pick_default_active_interface};
 use models::{
-    ApplicationNetworkSummary, ConnectionDetails, ConnectionHistoryResponse,
+    ApplicationNetworkSummary, ConnectionDetails, ConnectionEvent, ConnectionHistoryResponse,
     ConnectionMonitoringStatus, ConnectionStatistics, ConnectionsStreamPayload,
     NetworkAttributionCapabilities, NetworkAttributionStatus, NetworkConnection,
-    NetworkHistoryResponse, NetworkInterfaceDetails, NetworkStatistics, NetworkTrafficOverview,
-    ProcessNetworkDetails, ProcessNetworkHistory, ProcessNetworkStreamPayload,
-    ProcessNetworkUsage,
+    NetworkHistoryPoint, NetworkHistoryResponse, NetworkInterfaceDetails, NetworkStatistics,
+    NetworkTrafficOverview, ProcessHistorySummary, ProcessNetworkDetails, ProcessNetworkHistory,
+    ProcessNetworkStreamPayload, ProcessNetworkUsage,
 };
 use processes::ProcessNetworkTracker;
 use statistics::{
@@ -703,6 +705,43 @@ impl AdvancedNetworkMonitor {
 
     pub fn flush_history(&mut self) {
         self.history.flush_to_disk();
+    }
+
+    pub fn get_history_window(
+        &self,
+        start_ms: u64,
+        end_ms: u64,
+        interface_name: Option<&str>,
+    ) -> Vec<NetworkHistoryPoint> {
+        let iface = interface_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.traffic.selected_interface());
+        self.history.query_window_points(start_ms, end_ms, iface)
+    }
+
+    pub fn get_apps_window(&self, start_ms: u64, end_ms: u64) -> Vec<ProcessHistorySummary> {
+        self.history
+            .query_apps_window(start_ms, end_ms, &self.last_processes)
+    }
+
+    pub fn get_cached_capabilities(&self) -> NetworkAttributionCapabilities {
+        self.last_capabilities.clone()
+    }
+
+    pub fn get_cached_attribution_status(&self) -> NetworkAttributionStatus {
+        self.last_attribution_status.clone()
+    }
+
+    pub fn get_selected_interface_and_virtual(&self) -> (String, bool) {
+        (
+            self.traffic.selected_interface().to_string(),
+            self.traffic.include_virtual(),
+        )
+    }
+
+    pub fn get_all_connection_events(&self) -> Vec<ConnectionEvent> {
+        self.conn_monitor.query_history("30d", None, None, None, None, None).events
     }
 }
 
