@@ -821,7 +821,7 @@ pub fn reconcile_discovery_results(
             );
             new_events.push(ev);
 
-            if !dev.is_local_host && !dev.is_ignored {
+            if !dev.network.is_local_host && !dev.is_ignored {
                 if dev.is_unknown {
                     security_candidates.push(build_device_security_candidate(
                         "device_unknown_discovered",

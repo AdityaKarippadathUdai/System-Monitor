@@ -422,6 +422,13 @@ pub fn build_overview_analytics(
     let w = &bundle.window;
     let traffic = build_traffic_analytics(bundle, false);
 
+    let sum_opt = |acc: Option<u64>, val: Option<u64>| match (acc, val) {
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+
     let (rx_err, tx_err, rx_drop, tx_drop) = bundle
         .interfaces
         .iter()
@@ -432,12 +439,12 @@ pub fn build_overview_analytics(
                 is_included_in_aggregate(i, bundle.include_virtual)
             }
         })
-        .fold((0u64, 0u64, 0u64, 0u64), |acc, i| {
+        .fold((None, None, None, None), |acc, i| {
             (
-                acc.0.saturating_add(i.rx_errors),
-                acc.1.saturating_add(i.tx_errors),
-                acc.2.saturating_add(i.rx_dropped),
-                acc.3.saturating_add(i.tx_dropped),
+                sum_opt(acc.0, i.rx_errors),
+                sum_opt(acc.1, i.tx_errors),
+                sum_opt(acc.2, i.rx_dropped),
+                sum_opt(acc.3, i.tx_dropped),
             )
         });
 

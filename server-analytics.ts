@@ -737,11 +737,20 @@ export class HostAnalyticsMonitor {
     const endpoints = this.buildEndpointsFromInput(input, coverage);
     const dns = this.buildDnsFromInput(input, coverage);
 
+    const sumNullable = (vals: Array<number | null | undefined>): number | null => {
+      let total: number | null = null;
+      for (const v of vals) {
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          total = (total ?? 0) + v;
+        }
+      }
+      return total;
+    };
     const activeIfaces = input.interfaces.filter((i) => input.includeVirtual || !i.isVirtual);
-    const rxErrors = activeIfaces.reduce((s, i) => s + Number(i.rxErrors || 0), 0);
-    const txErrors = activeIfaces.reduce((s, i) => s + Number(i.txErrors || 0), 0);
-    const rxDropped = activeIfaces.reduce((s, i) => s + Number(i.rxDropped || 0), 0);
-    const txDropped = activeIfaces.reduce((s, i) => s + Number(i.txDropped || 0), 0);
+    const rxErrors = sumNullable(activeIfaces.map((i) => i.rxErrors));
+    const txErrors = sumNullable(activeIfaces.map((i) => i.txErrors));
+    const rxDropped = sumNullable(activeIfaces.map((i) => i.rxDropped));
+    const txDropped = sumNullable(activeIfaces.map((i) => i.txDropped));
 
     const avgDl = series.points.length > 0
       ? Math.round(series.points.reduce((s, p) => s + p.downloadBytesSec, 0) / series.points.length)
@@ -837,10 +846,10 @@ export class HostAnalyticsMonitor {
         currentUploadBytesSec: Number(i.uploadSpeed || 0),
         peakDownloadBytesSec: Number(i.downloadSpeed || 0),
         peakUploadBytesSec: Number(i.uploadSpeed || 0),
-        rxErrors: Number(i.rxErrors || 0),
-        txErrors: Number(i.txErrors || 0),
-        rxDropped: Number(i.rxDropped || 0),
-        txDropped: Number(i.txDropped || 0),
+        rxErrors: typeof i.rxErrors === 'number' && Number.isFinite(i.rxErrors) ? i.rxErrors : null,
+        txErrors: typeof i.txErrors === 'number' && Number.isFinite(i.txErrors) ? i.txErrors : null,
+        rxDropped: typeof i.rxDropped === 'number' && Number.isFinite(i.rxDropped) ? i.rxDropped : null,
+        txDropped: typeof i.txDropped === 'number' && Number.isFinite(i.txDropped) ? i.txDropped : null,
         sharePercent: grandTotal > 0 ? Number((((dl + ul) / grandTotal) * 100).toFixed(1)) : 0,
       };
     });

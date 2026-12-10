@@ -1,3 +1,4 @@
+#[cfg(target_os = "windows")]
 use super::mac_vendor::normalize_mac;
 use super::models::NeighborEntry;
 use super::neighbor_table::is_authorized_local_ipv4;

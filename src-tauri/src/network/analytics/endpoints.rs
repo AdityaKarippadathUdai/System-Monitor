@@ -85,7 +85,7 @@ pub fn build_endpoint_analytics(bundle: &AnalyticsInputBundle) -> NetworkEndpoin
             packet_count: None,
             dns_queries: 0,
             alert_count: 0,
-            first_seen_ms: Some(c.first_seen_ms),
+            first_seen_ms: Some(c.created_at_ms),
             last_seen_ms: Some(c.last_seen_ms),
             active: is_act,
         });
@@ -108,8 +108,8 @@ pub fn build_endpoint_analytics(bundle: &AnalyticsInputBundle) -> NetworkEndpoin
         }
         acc.first_seen_ms = Some(
             acc.first_seen_ms
-                .map(|t| t.min(c.first_seen_ms))
-                .unwrap_or(c.first_seen_ms),
+                .map(|t| t.min(c.created_at_ms))
+                .unwrap_or(c.created_at_ms),
         );
         acc.last_seen_ms = Some(
             acc.last_seen_ms

@@ -579,13 +579,15 @@ impl SpeedTestEngine {
             )
         };
 
-        let mut futs = Vec::with_capacity(targets.len());
+        let mut join_set = tokio::task::JoinSet::new();
         for t in targets {
-            futs.push(measure_target(&t, timeout_ms));
+            join_set.spawn(async move { measure_target(&t, timeout_ms).await });
         }
-        let mut results = Vec::with_capacity(futs.len());
-        for fut in futs {
-            results.push(fut.await);
+        let mut results = Vec::new();
+        while let Some(res) = join_set.join_next().await {
+            if let Ok(m) = res {
+                results.push(m);
+            }
         }
 
         let now = now_ms();

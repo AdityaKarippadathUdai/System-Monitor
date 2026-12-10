@@ -885,7 +885,7 @@ async fn export_dns_history(
     state: State<'_, AppState>,
 ) -> Result<DnsExportResult, String> {
     let engine = state.engine.clone();
-    tokio::task::spawn_blocking(move || engine.export_history(file_path, format))
+    tokio::task::spawn_blocking(move || engine.export_dns_history(file_path, format))
         .await
         .map_err(|e| format!("Failed to export DNS history: {}", e))
 }

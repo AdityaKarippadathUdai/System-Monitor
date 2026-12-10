@@ -348,7 +348,11 @@ pub fn compute_coverage(bundle: &AnalyticsInputBundle, gaps_detected: usize) -> 
             label: "Application Bandwidth Attribution".to_string(),
             status: apps_status,
             coverage_percent: apps_pct,
-            reason: bundle.attribution_status.status_message.clone(),
+            reason: bundle
+                .attribution_status
+                .limitation_reason
+                .clone()
+                .unwrap_or_else(|| bundle.attribution_status.label.clone()),
             last_sample_ms: bundle.apps_current.iter().map(|a| a.last_seen_ms).max(),
         },
         ModuleCoverageItem {

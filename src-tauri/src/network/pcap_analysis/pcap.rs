@@ -125,7 +125,6 @@ pub fn parse_classic_pcap<R: Read, F: FnMut(usize, u64)>(
             Ok(n) if n == cap_usize => {}
             Ok(n) => {
                 payload.truncate(n);
-                rec_truncated = true;
                 truncated_count += 1;
                 warnings.push(format!(
                     "Final PCAP packet payload truncated ({} of {} bytes) at offset {}.",

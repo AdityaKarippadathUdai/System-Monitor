@@ -19,8 +19,8 @@ pub use engine::{SecurityEvaluationInput, SecurityMonitorManager};
 mod tests {
     use super::endpoint_history::classify_ip_range;
     use super::models::{
-        AllowlistRuleType, IpAddressRange, NewAllowlistRuleInput, PortClassification,
-        SecurityAlertStatus, SecurityCategory, SecurityMonitoringState, SecuritySeverity,
+        AllowlistRuleType, IpAddressRange, NewAllowlistRuleInput, SecurityAlertStatus,
+        SecurityCategory, SecurityMonitoringState,
     };
     use super::*;
     use crate::network::dns::models::{
@@ -189,14 +189,19 @@ mod tests {
                 warning: None,
             },
             PacketCapturePermissions {
-                status: PacketCaptureState::Stopped,
                 available: true,
+                status: PacketCaptureState::Stopped,
+                backend: "Test".to_string(),
                 library_loaded: true,
                 is_elevated: false,
+                has_capture_capability: true,
                 bpf_filter_supported: true,
-                backend: "Test".to_string(),
+                pcapng_export_supported: true,
+                npcap_installed: None,
+                dumpcap_available: None,
                 explanation: "OK".to_string(),
                 setup_instructions: vec![],
+                guidance_url: None,
             },
         )
     }

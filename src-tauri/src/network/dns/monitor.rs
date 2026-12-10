@@ -152,7 +152,9 @@ impl DnsMonitorManager {
                 crate::network::packet_monitor::models::PacketCaptureState::PermissionRequired => {
                     DnsMonitoringState::PermissionRequired
                 }
-                crate::network::packet_monitor::models::PacketCaptureState::DriverUnavailable => {
+                crate::network::packet_monitor::models::PacketCaptureState::BackendMissing
+                | crate::network::packet_monitor::models::PacketCaptureState::InterfaceUnavailable
+                | crate::network::packet_monitor::models::PacketCaptureState::Unavailable => {
                     DnsMonitoringState::DriverUnavailable
                 }
                 _ => DnsMonitoringState::Failed,
@@ -275,7 +277,7 @@ impl DnsMonitorManager {
                         self.last_error = Some(message.clone());
                         self.state = match code.as_str() {
                             "permission_required" => DnsMonitoringState::PermissionRequired,
-                            "driver_unavailable" => DnsMonitoringState::DriverUnavailable,
+                            "driver_unavailable" | "backend_missing" => DnsMonitoringState::DriverUnavailable,
                             _ => DnsMonitoringState::Failed,
                         };
                         self.enabled = false;

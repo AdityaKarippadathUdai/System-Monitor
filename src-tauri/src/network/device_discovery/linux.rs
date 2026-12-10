@@ -2,7 +2,9 @@ use super::mac_vendor::normalize_mac;
 use super::models::NeighborEntry;
 use std::collections::HashMap;
 use std::fs;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::Ipv4Addr;
+#[cfg(target_os = "linux")]
+use std::net::Ipv6Addr;
 use std::process::Command;
 
 #[cfg(target_os = "linux")]

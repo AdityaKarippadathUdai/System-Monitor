@@ -1,9 +1,16 @@
+#[cfg(target_os = "windows")]
 use super::channels::{frequency_to_band, frequency_to_channel};
-use super::models::{WifiBand, WifiInterface, WifiNetwork, WifiSecurity, WifiStandard};
+#[cfg(target_os = "windows")]
+use super::models::{WifiBand, WifiInterface, WifiNetwork};
+use super::models::{WifiSecurity, WifiStandard};
+#[cfg(target_os = "windows")]
 use super::oui::resolve_vendor_from_bssid;
+#[cfg(target_os = "windows")]
 use super::permissions::PlatformCapabilityProbe;
 use super::security::classify_security_label;
+#[cfg(target_os = "windows")]
 use super::signal::classify_signal;
+#[cfg(target_os = "windows")]
 use std::collections::HashMap;
 
 #[cfg(target_os = "windows")]

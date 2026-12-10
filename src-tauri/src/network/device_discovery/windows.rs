@@ -1,6 +1,9 @@
+#[cfg(target_os = "windows")]
 use super::mac_vendor::normalize_mac;
+#[cfg(target_os = "windows")]
 use super::models::NeighborEntry;
 use std::collections::HashMap;
+#[cfg(target_os = "windows")]
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[cfg(target_os = "windows")]

@@ -186,7 +186,11 @@ pub fn build_application_analytics(bundle: &AnalyticsInputBundle) -> NetworkAppl
         } else {
             format!(
                 "Per-application byte counters are unavailable on this host without elevated/kernel attribution ({}). Only active socket ownership is shown.",
-                bundle.attribution_status.status_message
+                bundle
+                    .attribution_status
+                    .limitation_reason
+                    .as_deref()
+                    .unwrap_or(bundle.attribution_status.label.as_str())
             )
         },
         total_measured_downloaded_bytes: if supported { Some(total_measured_dl) } else { None },

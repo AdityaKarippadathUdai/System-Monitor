@@ -226,7 +226,13 @@ export const TrafficAnalyticsSection: React.FC<Props> = ({ traffic, filter }) =>
                     {formatBandwidthRate(iface.currentUploadBytesSec, unit)}
                   </td>
                   <td className="py-2.5 px-3 text-right font-mono-num text-slate-400">
-                    {iface.rxErrors + iface.txErrors} / {iface.rxDropped + iface.txDropped}
+                    {iface.rxErrors == null && iface.txErrors == null
+                      ? 'N/A'
+                      : (iface.rxErrors ?? 0) + (iface.txErrors ?? 0)}{' '}
+                    /{' '}
+                    {iface.rxDropped == null && iface.txDropped == null
+                      ? 'N/A'
+                      : (iface.rxDropped ?? 0) + (iface.txDropped ?? 0)}
                   </td>
                   <td className="py-2.5 px-3 text-right font-mono-num text-slate-200">
                     {iface.sharePercent.toFixed(1)}%

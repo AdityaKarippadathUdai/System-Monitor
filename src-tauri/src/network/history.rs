@@ -1,7 +1,7 @@
 use super::models::{
     ApplicationNetworkSummary, ConnectionEvent, ConnectionHistoryResponse,
     NetworkAttributionStatus, NetworkHistoryPoint, NetworkHistoryResponse, ProcessHistorySummary,
-    ProcessIdentity, ProcessNetworkHistory, ProcessNetworkUsage, UsageWindowSummary,
+    ProcessNetworkHistory, ProcessNetworkUsage, UsageWindowSummary,
 };
 use chrono::{DateTime, Local, TimeZone};
 use serde::{Deserialize, Serialize};
@@ -348,13 +348,16 @@ impl NetworkHistoryStore {
         // Bound in-memory caches cleanly
         if self.proc_history_by_instance.len() > 256 {
             let cutoff = timestamp_ms.saturating_sub(30 * 60_000);
-            self.proc_history_by_instance.retain(|k, deque| {
-                let keep = deque.back().map(|pt| pt.timestamp >= cutoff).unwrap_or(false);
-                if !keep {
-                    self.last_instance_bytes.remove(k);
-                }
-                keep
-            });
+            let expired_keys: Vec<String> = self
+                .proc_history_by_instance
+                .iter()
+                .filter(|(_, deque)| !deque.back().map(|pt| pt.timestamp >= cutoff).unwrap_or(false))
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in expired_keys {
+                self.proc_history_by_instance.remove(&k);
+                self.last_instance_bytes.remove(&k);
+            }
         }
         if self.proc_history_by_app.len() > 256 {
             let cutoff = timestamp_ms.saturating_sub(60 * 60_000);
@@ -586,6 +589,7 @@ impl NetworkHistoryStore {
                 Some(pt) => ev.local_port == pt || ev.remote_port == Some(pt),
                 None => true,
             })
+            .cloned()
             .collect();
 
         let total_events = filtered.len();

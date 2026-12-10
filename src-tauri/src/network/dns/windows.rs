@@ -272,7 +272,7 @@ pub fn collect_windows_dns_cache() -> DnsCacheInfo {
 
 #[cfg(target_os = "windows")]
 unsafe fn read_windows_dns_cache_table() -> DnsCacheInfo {
-    use std::ffi::{c_char, c_int, c_void, CStr, OsStr};
+    use std::ffi::{c_char, c_int, c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
 
     #[repr(C)]

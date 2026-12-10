@@ -76,7 +76,7 @@ pub fn build_analytics_conversations(bundle: &AnalyticsInputBundle) -> Vec<Netwo
             bytes_b_to_a: None,
             total_packets: None,
             total_bytes: None,
-            first_seen_ms: Some(c.first_seen_ms),
+            first_seen_ms: Some(c.created_at_ms),
             last_seen_ms: Some(c.last_seen_ms),
         });
     }

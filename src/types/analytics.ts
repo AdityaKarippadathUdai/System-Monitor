@@ -63,10 +63,10 @@ export interface NetworkAnalyticsOverview {
   peakUploadBytesSec: number;
   averageDownloadBytesSec: number;
   averageUploadBytesSec: number;
-  rxErrors: number;
-  txErrors: number;
-  rxDropped: number;
-  txDropped: number;
+  rxErrors: number | null;
+  txErrors: number | null;
+  rxDropped: number | null;
+  txDropped: number | null;
   activeConnectionsCount: number;
   totalConnectionsCount: number;
   listeningPortsCount: number;
@@ -141,10 +141,10 @@ export interface InterfaceTrafficBreakdown {
   currentUploadBytesSec: number;
   peakDownloadBytesSec: number;
   peakUploadBytesSec: number;
-  rxErrors: number;
-  txErrors: number;
-  rxDropped: number;
-  txDropped: number;
+  rxErrors: number | null;
+  txErrors: number | null;
+  rxDropped: number | null;
+  txDropped: number | null;
   sharePercent: number;
 }
 

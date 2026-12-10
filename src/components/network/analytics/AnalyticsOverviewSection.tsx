@@ -356,11 +356,13 @@ export const AnalyticsOverviewSection: React.FC<Props> = ({
               Retention: {cov.retentionDays} days · Samples: {cov.observedSamples} · Timeline points:{' '}
               {timeline.length}
             </div>
-            {overview.rxErrors + overview.txErrors + overview.rxDropped + overview.txDropped > 0 && (
+            {(overview.rxErrors ?? 0) + (overview.txErrors ?? 0) + (overview.rxDropped ?? 0) + (overview.txDropped ?? 0) > 0 && (
               <div className="flex items-center gap-1.5 text-amber-400">
                 <AlertTriangle className="w-3.5 h-3.5" />
-                Interface errors/drops detected: RX err {overview.rxErrors}, TX err {overview.txErrors}, Drops{' '}
-                {overview.rxDropped + overview.txDropped}
+                Interface errors/drops detected: RX err {overview.rxErrors ?? 'N/A'}, TX err {overview.txErrors ?? 'N/A'}, Drops{' '}
+                {overview.rxDropped == null && overview.txDropped == null
+                  ? 'N/A'
+                  : (overview.rxDropped ?? 0) + (overview.txDropped ?? 0)}
               </div>
             )}
           </div>
