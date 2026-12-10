@@ -119,10 +119,16 @@ mod tests {
             0x00, 0x01, 0x00, 0x01,
         ];
         assert_eq!(read_dns_name(&loop_pkt, 12), Err(DnsParseError::CompressionLoop));
-        assert_eq!(parse_dns_payload(&loop_pkt), Err(DnsParseError::CompressionLoop));
+        assert!(matches!(
+            parse_dns_payload(&loop_pkt),
+            Err(DnsParseError::CompressionLoop)
+        ));
 
         // Too short buffer
-        assert_eq!(parse_dns_payload(&[0x00, 0x01]), Err(DnsParseError::TooShort));
+        assert!(matches!(
+            parse_dns_payload(&[0x00, 0x01]),
+            Err(DnsParseError::TooShort)
+        ));
 
         // TC=1 truncated message should parse safely without panicking
         let mut trunc = build_sample_a_response(0x55AA, "large.example.org", [1, 1, 1, 1], 30, 0);
