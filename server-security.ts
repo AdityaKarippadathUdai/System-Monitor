@@ -215,6 +215,46 @@ function defaultRuleConfigs(): SecurityRuleConfig[] {
       cooldownSeconds: 300,
       notifyEnabled: false,
     },
+    {
+      id: 'device_new_discovered',
+      enabled: true,
+      severity: 'informational',
+      thresholdValue: 1,
+      thresholdUnit: 'devices',
+      windowSeconds: 60,
+      cooldownSeconds: 300,
+      notifyEnabled: false,
+    },
+    {
+      id: 'device_unknown_discovered',
+      enabled: true,
+      severity: 'low',
+      thresholdValue: 1,
+      thresholdUnit: 'devices',
+      windowSeconds: 60,
+      cooldownSeconds: 600,
+      notifyEnabled: true,
+    },
+    {
+      id: 'device_ip_changed',
+      enabled: true,
+      severity: 'informational',
+      thresholdValue: 1,
+      thresholdUnit: 'changes',
+      windowSeconds: 60,
+      cooldownSeconds: 300,
+      notifyEnabled: false,
+    },
+    {
+      id: 'device_flapping_presence',
+      enabled: true,
+      severity: 'low',
+      thresholdValue: 4,
+      thresholdUnit: 'transitions',
+      windowSeconds: 300,
+      cooldownSeconds: 600,
+      notifyEnabled: false,
+    },
   ];
 }
 
@@ -1321,7 +1361,7 @@ export class HostSecurityMonitor {
 
       if (recent.length >= 10) {
         const failed = recent.filter(
-          (t) => t.status === 'timed_out' || t.responseCode === 'SERVFAIL' || t.responseCode === 'REFUSED'
+          (t) => t.status === 'timeout' || t.responseCode === 'SERVFAIL' || t.responseCode === 'REFUSED'
         ).length;
         const pct = (failed / recent.length) * 100;
         const degThresh = ruleMap.get('dns_resolver_degraded')?.thresholdValue ?? 35;
@@ -1348,7 +1388,7 @@ export class HostSecurityMonitor {
         }
       }
 
-      const configuredIps = new Set(dnsServers.servers.map((s) => s.ipAddress));
+      const configuredIps = new Set(dnsServers.servers.map((s) => s.address));
       for (const tx of recent.slice(0, 60)) {
         if (tx.dnsServer && configuredIps.size > 0 && !configuredIps.has(tx.dnsServer)) {
           out.push({
@@ -2261,6 +2301,101 @@ export class HostSecurityMonitor {
         bytesWritten: 0,
         error: err?.message || 'Failed to export alerts',
       };
+    }
+  }
+
+  public ingestExternalCandidates(candidates: SecurityCandidate[], nowMs: number): void {
+    if (!this.settings.monitoringEnabled || candidates.length === 0) return;
+    const ruleMap = new Map(this.settings.ruleConfigs.map((r) => [r.id, r]));
+
+    for (const c of candidates) {
+      const ruleCfg = ruleMap.get(c.ruleId);
+      if (ruleCfg && !ruleCfg.enabled) continue;
+      if (this.isAllowlisted(c.evidence, c.category)) {
+        this.suppressedEventsCount += 1;
+        this.dirtyData = true;
+        continue;
+      }
+
+      const effectiveSeverity = ruleCfg ? ruleCfg.severity : c.severity;
+      const cooldownMs = (ruleCfg ? ruleCfg.cooldownSeconds : 300) * 1000;
+      const existing = this.alerts.find(
+        (a) => a.dedupKey === c.dedupKey && a.status !== 'resolved' && a.status !== 'ignored'
+      );
+
+      if (existing) {
+        existing.lastObservedMs = nowMs;
+        existing.occurrenceCount += 1;
+        existing.description = c.description;
+        existing.primaryEvidence = c.evidence;
+        if (severityRank(effectiveSeverity) > severityRank(existing.severity)) {
+          existing.severity = effectiveSeverity;
+        }
+        this.dirtyData = true;
+      } else {
+        const recentSame = this.alerts.find(
+          (a) => a.dedupKey === c.dedupKey && nowMs - a.lastObservedMs < Math.min(cooldownMs, 60_000)
+        );
+        if (recentSame) continue;
+
+        const alertId = this.nextId('sec-alert', nowMs);
+        const eventId = this.nextId('sec-evt', nowMs);
+        const notifyNow = this.shouldNotify(effectiveSeverity, c.category, ruleCfg);
+
+        const alert: SecurityAlert = {
+          id: alertId,
+          dedupKey: c.dedupKey,
+          ruleId: c.ruleId,
+          ruleName: c.ruleName,
+          category: c.category,
+          severity: effectiveSeverity,
+          status: 'new',
+          detectionKind: c.detectionKind,
+          title: c.title,
+          description: c.description,
+          caveat: c.caveat,
+          recommendation: c.recommendation,
+          sourceModule: c.sourceModule,
+          firstObservedMs: nowMs,
+          lastObservedMs: nowMs,
+          occurrenceCount: 1,
+          suppressedCount: 0,
+          primaryEvidence: c.evidence,
+          evidenceHistory: [c.evidence],
+          relatedEventIds: [eventId],
+          statusHistory: [
+            {
+              timestampMs: nowMs,
+              fromStatus: null,
+              toStatus: 'new',
+              reason: 'Detected by device discovery',
+            },
+          ],
+          notes: [],
+          notificationSent: notifyNow,
+          lastNotifiedMs: notifyNow ? nowMs : null,
+        };
+
+        const secEvent: SecurityEvent = {
+          id: eventId,
+          timestampMs: nowMs,
+          category: c.category,
+          severity: effectiveSeverity,
+          eventType: c.ruleId,
+          title: c.title,
+          description: c.description,
+          sourceModule: c.sourceModule,
+          alertId,
+          evidence: c.evidence,
+        };
+
+        this.alerts.unshift(alert);
+        this.events.unshift(secEvent);
+        this.dirtyData = true;
+      }
+    }
+    if (this.dirtyData) {
+      this.flushToDisk(false);
     }
   }
 }

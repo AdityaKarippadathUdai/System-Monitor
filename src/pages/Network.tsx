@@ -16,6 +16,7 @@ import {
   Globe,
   Shield,
   Gauge,
+  Radar,
 } from 'lucide-react';
 import { useNetworkStore } from '../stores/network-store';
 import { useApplicationNetworkStore } from '../stores/application-network-store';
@@ -25,6 +26,7 @@ import { useWifiStore } from '../stores/wifi-store';
 import { useDnsStore } from '../stores/dns-store';
 import { useSecurityStore } from '../stores/security-store';
 import { useSpeedTestStore } from '../stores/speed-test-store';
+import { useDeviceDiscoveryStore } from '../stores/device-discovery-store';
 import { systemMonitorService } from '../services/systemMonitor';
 import { NetworkOverviewCards } from '../components/network/NetworkOverviewCards';
 import { NetworkTrafficChart } from '../components/network/NetworkTrafficChart';
@@ -42,6 +44,7 @@ import { WifiAnalyzerPage } from '../components/network/wifi/WifiAnalyzerPage';
 import { DnsMonitorPage } from '../components/network/dns/DnsMonitorPage';
 import { SecurityPage } from '../components/network/security/SecurityPage';
 import { SpeedTestPage } from '../components/network/speed-test/SpeedTestPage';
+import { DevicesPage } from '../components/network/devices/DevicesPage';
 
 const INTERVAL_OPTIONS = [
   { label: '500 ms', value: 500 },
@@ -181,6 +184,22 @@ export const NetworkPage: React.FC = () => {
     applyPacketLossUpdate: applyQualityPacketLossUpdate,
     handleNotificationDispatch: handleQualityNotificationDispatch,
   } = useSpeedTestStore();
+
+  const {
+    dashboard: deviceDashboard,
+    isScanning: isDeviceScanning,
+    initialize: initializeDeviceDiscovery,
+    refreshDashboard: refreshDeviceDashboard,
+    refreshStatus: refreshDeviceStatus,
+    applyDiscoveryStarted: applyDeviceDiscoveryStarted,
+    applyDiscoveryProgress: applyDeviceDiscoveryProgress,
+    applyDiscoveryCompleted: applyDeviceDiscoveryCompleted,
+    applyDiscoveryError: applyDeviceDiscoveryError,
+    applyDeviceDiscovered: applyDeviceDiscoveredEvent,
+    applyDeviceUpdated: applyDeviceUpdatedEvent,
+    applyDeviceEvent: applyDeviceStatusEvent,
+    applyHistoryUpdated: applyDeviceHistoryUpdated,
+  } = useDeviceDiscoveryStore();
 
   useEffect(() => {
     let unlistenNet: (() => void) | null = null;
@@ -689,6 +708,99 @@ export const NetworkPage: React.FC = () => {
     handleQualityNotificationDispatch,
   ]);
 
+  // Phase 9: Network Device Discovery streaming (Tauri) / polling (Express)
+  useEffect(() => {
+    const autoEnabled = Boolean(deviceDashboard?.status?.autoDiscoveryEnabled);
+    if (activeTab !== 'devices' && !isDeviceScanning && !autoEnabled) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenStarted: (() => void) | null = null;
+    let unlistenProgress: (() => void) | null = null;
+    let unlistenCompleted: (() => void) | null = null;
+    let unlistenErr: (() => void) | null = null;
+    let unlistenDiscovered: (() => void) | null = null;
+    let unlistenUpdated: (() => void) | null = null;
+    let unlistenChanged: (() => void) | null = null;
+    let unlistenHistory: (() => void) | null = null;
+    let devTimer: number | null = null;
+
+    const attachDevices = async () => {
+      if (!useDeviceDiscoveryStore.getState().dashboard) {
+        await initializeDeviceDiscovery();
+      }
+      if (cancelled) return;
+
+      if (systemMonitorService.isTauriAvailable()) {
+        unlistenStarted = await systemMonitorService.subscribeToDeviceDiscoveryStarted((st) => {
+          if (!cancelled) applyDeviceDiscoveryStarted(st);
+        });
+        unlistenProgress = await systemMonitorService.subscribeToDeviceDiscoveryProgress((p) => {
+          if (!cancelled) applyDeviceDiscoveryProgress(p);
+        });
+        unlistenCompleted = await systemMonitorService.subscribeToDeviceDiscoveryCompleted((d) => {
+          if (!cancelled) applyDeviceDiscoveryCompleted(d);
+        });
+        unlistenErr = await systemMonitorService.subscribeToDeviceDiscoveryError((msg) => {
+          if (!cancelled) applyDeviceDiscoveryError(msg);
+        });
+        unlistenDiscovered = await systemMonitorService.subscribeToDeviceDiscovered((dev) => {
+          if (!cancelled) applyDeviceDiscoveredEvent(dev);
+        });
+        unlistenUpdated = await systemMonitorService.subscribeToDeviceUpdated((dev) => {
+          if (!cancelled) applyDeviceUpdatedEvent(dev);
+        });
+        unlistenChanged = await systemMonitorService.subscribeToDeviceStatusChanged((ev) => {
+          if (!cancelled) applyDeviceStatusEvent(ev);
+        });
+        unlistenHistory = await systemMonitorService.subscribeToDeviceHistoryUpdated((hist) => {
+          if (!cancelled) applyDeviceHistoryUpdated(hist);
+        });
+      } else {
+        const pollMs = isDeviceScanning ? 500 : autoEnabled ? 5000 : 10000;
+        devTimer = window.setInterval(() => {
+          if (cancelled) return;
+          if (isDeviceScanning) {
+            void refreshDeviceStatus();
+          } else {
+            void refreshDeviceDashboard();
+          }
+        }, pollMs);
+      }
+    };
+
+    void attachDevices();
+
+    return () => {
+      cancelled = true;
+      if (unlistenStarted) unlistenStarted();
+      if (unlistenProgress) unlistenProgress();
+      if (unlistenCompleted) unlistenCompleted();
+      if (unlistenErr) unlistenErr();
+      if (unlistenDiscovered) unlistenDiscovered();
+      if (unlistenUpdated) unlistenUpdated();
+      if (unlistenChanged) unlistenChanged();
+      if (unlistenHistory) unlistenHistory();
+      if (devTimer !== null) window.clearInterval(devTimer);
+    };
+  }, [
+    activeTab,
+    isDeviceScanning,
+    deviceDashboard?.status?.autoDiscoveryEnabled,
+    initializeDeviceDiscovery,
+    refreshDeviceDashboard,
+    refreshDeviceStatus,
+    applyDeviceDiscoveryStarted,
+    applyDeviceDiscoveryProgress,
+    applyDeviceDiscoveryCompleted,
+    applyDeviceDiscoveryError,
+    applyDeviceDiscoveredEvent,
+    applyDeviceUpdatedEvent,
+    applyDeviceStatusEvent,
+    applyDeviceHistoryUpdated,
+  ]);
+
   const lastUpdatedText = lastUpdated
     ? new Date(lastUpdated).toLocaleTimeString([], {
         hour12: false,
@@ -884,6 +996,28 @@ export const NetworkPage: React.FC = () => {
                 <Gauge className="w-3 h-3" />
                 <span>Speed &amp; Quality</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('devices');
+                  if (selectedPid !== null) void selectApplication(null);
+                  if (inspectedInterfaceName !== null) void inspectInterface(null);
+                  if (selectedConnectionId !== null) void selectConnection(null);
+                }}
+                className={`px-2.5 py-1 text-[11px] font-mono-num rounded inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'devices'
+                    ? 'bg-[#162230] text-cyan-300 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Radar className="w-3 h-3" />
+                <span>
+                  Devices
+                  {deviceDashboard && deviceDashboard.statistics.totalDiscovered > 0
+                    ? ` (${deviceDashboard.statistics.totalDiscovered})`
+                    : ''}
+                </span>
+              </button>
             </div>
 
           {/* Interface Quick Selector */}
@@ -989,6 +1123,9 @@ export const NetworkPage: React.FC = () => {
               if (activeTab === 'speed-test') {
                 void refreshSpeedDashboard();
               }
+              if (activeTab === 'devices') {
+                void refreshDeviceDashboard();
+              }
             }}
             className="px-2.5 py-1.5 rounded bg-[#101720] hover:bg-[#16202C] border border-[#1A2633] text-xs font-mono-num text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
@@ -1082,6 +1219,9 @@ export const NetworkPage: React.FC = () => {
       ) : activeTab === 'speed-test' ? (
         /* Phase 8: Dedicated Network Speed & Quality Tab */
         <SpeedTestPage />
+      ) : activeTab === 'devices' ? (
+        /* Phase 9: Dedicated Network Device Discovery Tab */
+        <DevicesPage />
       ) : (
         overview && (
           <>

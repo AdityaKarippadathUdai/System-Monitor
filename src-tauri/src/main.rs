@@ -58,6 +58,12 @@ use network::speed_test::models::{
     PacketLossSessionConfig, SpeedTestConfig, SpeedTestExportResult, SpeedTestProgress,
     SpeedTestResult, SpeedTestServer,
 };
+use network::device_discovery::models::{
+    DeviceDetails, DeviceDiscoveryDashboard, DeviceDiscoveryInterface, DeviceDiscoveryPermissions,
+    DeviceDiscoverySettings, DeviceDiscoveryStatistics, DeviceDiscoveryStatus, DeviceExportResult,
+    DeviceExportScope, DeviceFilter, DeviceHistory, DeviceUpdateInput, DiscoveryMethod,
+    NetworkDevice, OuiImportResult,
+};
 use shortcuts::GlobalShortcutManager;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -1416,6 +1422,303 @@ async fn export_network_quality_history(
         .map_err(|e| format!("Failed to export network quality history: {}", e))
 }
 
+// =========================================================================
+// Phase 9: Network Device Discovery Commands
+// =========================================================================
+
+async fn execute_device_discovery_and_emit(
+    app: AppHandle,
+    engine: Arc<MonitorEngine>,
+    interface_name: Option<String>,
+    method: Option<DiscoveryMethod>,
+    tcp_ports: Option<Vec<u16>>,
+) -> Result<DeviceDiscoveryDashboard, String> {
+    let status_before = engine.get_device_discovery_status();
+    let _ = app.emit("device_discovery_started", &status_before);
+
+    let ifaces = {
+        let e = engine.clone();
+        tokio::task::spawn_blocking(move || e.get_network_interfaces())
+            .await
+            .map_err(|e| format!("Failed collecting interfaces: {}", e))?
+    };
+
+    let progress_app = app.clone();
+    let scan_res = engine
+        .device_discovery
+        .run_discovery(ifaces, interface_name.clone(), method, tcp_ports, move |prog| {
+            let _ = progress_app.emit("device_discovery_progress", &prog);
+        })
+        .await;
+
+    match scan_res {
+        Ok(res) => {
+            for dev in &res.newly_discovered {
+                let _ = app.emit("device_discovered", dev);
+            }
+            for dev in &res.updated_devices {
+                let _ = app.emit("device_updated", dev);
+            }
+            for ev in &res.new_events {
+                let _ = app.emit("device_status_changed", ev);
+            }
+            if !res.security_candidates.is_empty() {
+                let sec_cands = res.security_candidates;
+                let sec_engine = engine.clone();
+                if let Ok((new_alerts, upd_alerts, sec_events, notifs)) =
+                    tokio::task::spawn_blocking(move || {
+                        sec_engine.ingest_device_security_candidates(sec_cands)
+                    })
+                    .await
+                {
+                    for a in &new_alerts {
+                        let _ = app.emit("security_alert_created", a);
+                    }
+                    for a in &upd_alerts {
+                        let _ = app.emit("security_alert_updated", a);
+                    }
+                    if !sec_events.is_empty() {
+                        let _ = app.emit("security_event_stream", &sec_events);
+                    }
+                    for n in &notifs {
+                        let _ = app.emit("security_notification_dispatch", n);
+                    }
+                }
+            }
+
+            let hist = engine.get_device_discovery_history(Some("24h".to_string()), None);
+            let _ = app.emit("device_discovery_history_updated", &hist);
+
+            let dash = {
+                let e = engine.clone();
+                let iface_c = interface_name.clone();
+                tokio::task::spawn_blocking(move || e.get_device_discovery_dashboard(iface_c))
+                    .await
+                    .map_err(|e| format!("Failed reading discovery dashboard: {}", e))?
+            };
+            let _ = app.emit("device_discovery_completed", &dash);
+            Ok(dash)
+        }
+        Err(err) => {
+            let _ = app.emit("device_discovery_error", &err);
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+async fn get_device_discovery_dashboard(
+    interface_name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DeviceDiscoveryDashboard, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_device_discovery_dashboard(interface_name))
+        .await
+        .map_err(|e| format!("Failed loading device discovery dashboard: {}", e))
+}
+
+#[tauri::command]
+async fn get_device_discovery_interfaces(
+    state: State<'_, AppState>,
+) -> Result<Vec<DeviceDiscoveryInterface>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_device_discovery_interfaces())
+        .await
+        .map_err(|e| format!("Failed listing discovery interfaces: {}", e))
+}
+
+#[tauri::command]
+fn get_device_discovery_status(state: State<'_, AppState>) -> DeviceDiscoveryStatus {
+    state.engine.get_device_discovery_status()
+}
+
+#[tauri::command]
+fn get_device_discovery_permissions(state: State<'_, AppState>) -> DeviceDiscoveryPermissions {
+    state.engine.get_device_discovery_permissions()
+}
+
+#[tauri::command]
+async fn start_device_discovery(
+    app: AppHandle,
+    interface_name: Option<String>,
+    method: Option<DiscoveryMethod>,
+    tcp_ports: Option<Vec<u16>>,
+    state: State<'_, AppState>,
+) -> Result<DeviceDiscoveryDashboard, String> {
+    execute_device_discovery_and_emit(
+        app,
+        state.engine.clone(),
+        interface_name,
+        method,
+        tcp_ports,
+    )
+    .await
+}
+
+#[tauri::command]
+fn stop_device_discovery(state: State<'_, AppState>) -> DeviceDiscoveryStatus {
+    state.engine.stop_device_discovery()
+}
+
+#[tauri::command]
+async fn refresh_discovered_devices(
+    app: AppHandle,
+    interface_name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DeviceDiscoveryDashboard, String> {
+    execute_device_discovery_and_emit(app, state.engine.clone(), interface_name, None, None).await
+}
+
+#[tauri::command]
+async fn get_discovered_devices(
+    filter: Option<DeviceFilter>,
+    state: State<'_, AppState>,
+) -> Result<Vec<NetworkDevice>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_discovered_devices(filter))
+        .await
+        .map_err(|e| format!("Failed loading discovered devices: {}", e))
+}
+
+#[tauri::command]
+async fn get_unknown_devices(state: State<'_, AppState>) -> Result<Vec<NetworkDevice>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_unknown_devices())
+        .await
+        .map_err(|e| format!("Failed loading unknown devices: {}", e))
+}
+
+#[tauri::command]
+async fn get_device_details(
+    device_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<DeviceDetails>, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_device_details(device_id))
+        .await
+        .map_err(|e| format!("Failed reading device details: {}", e))
+}
+
+#[tauri::command]
+async fn update_discovered_device(
+    app: AppHandle,
+    input: DeviceUpdateInput,
+    state: State<'_, AppState>,
+) -> Result<NetworkDevice, String> {
+    let engine = state.engine.clone();
+    let dev = tokio::task::spawn_blocking(move || engine.update_discovered_device(input))
+        .await
+        .map_err(|e| format!("Failed updating device: {}", e))??;
+    let _ = app.emit("device_updated", &dev);
+    Ok(dev)
+}
+
+#[tauri::command]
+async fn probe_single_device(
+    app: AppHandle,
+    device_id: String,
+    include_tcp_ports: Option<bool>,
+    tcp_ports: Option<Vec<u16>>,
+    state: State<'_, AppState>,
+) -> Result<NetworkDevice, String> {
+    let dev = state
+        .engine
+        .device_discovery
+        .probe_single_device(&device_id, include_tcp_ports.unwrap_or(false), tcp_ports)
+        .await?;
+    let _ = app.emit("device_updated", &dev);
+    Ok(dev)
+}
+
+#[tauri::command]
+async fn get_device_discovery_history(
+    period: Option<String>,
+    device_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DeviceHistory, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.get_device_discovery_history(period, device_id))
+        .await
+        .map_err(|e| format!("Failed reading device history: {}", e))
+}
+
+#[tauri::command]
+fn get_device_discovery_statistics(state: State<'_, AppState>) -> DeviceDiscoveryStatistics {
+    state.engine.get_device_discovery_statistics()
+}
+
+#[tauri::command]
+fn get_device_discovery_settings(state: State<'_, AppState>) -> DeviceDiscoverySettings {
+    state.engine.get_device_discovery_settings()
+}
+
+#[tauri::command]
+fn update_device_discovery_settings(
+    settings: DeviceDiscoverySettings,
+    state: State<'_, AppState>,
+) -> DeviceDiscoverySettings {
+    state.engine.update_device_discovery_settings(settings)
+}
+
+#[tauri::command]
+fn set_auto_discovery_config(
+    enabled: bool,
+    interval_secs: Option<u64>,
+    state: State<'_, AppState>,
+) -> DeviceDiscoverySettings {
+    state
+        .engine
+        .set_auto_discovery_config(enabled, interval_secs)
+}
+
+#[tauri::command]
+async fn clear_device_discovery_history(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DeviceHistory, String> {
+    let engine = state.engine.clone();
+    let hist = tokio::task::spawn_blocking(move || engine.clear_device_discovery_history())
+        .await
+        .map_err(|e| format!("Failed clearing discovery history: {}", e))?;
+    let _ = app.emit("device_discovery_history_updated", &hist);
+    Ok(hist)
+}
+
+#[tauri::command]
+async fn import_oui_vendor_database(
+    file_path: String,
+    state: State<'_, AppState>,
+) -> Result<OuiImportResult, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || engine.import_oui_vendor_database(file_path))
+        .await
+        .map_err(|e| format!("Failed importing OUI database: {}", e))
+}
+
+#[tauri::command]
+async fn export_discovered_devices(
+    file_path: String,
+    format: String,
+    scope: DeviceExportScope,
+    selected_ids: Option<Vec<String>>,
+    state: State<'_, AppState>,
+) -> Result<DeviceExportResult, String> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || {
+        engine.export_discovered_devices(file_path, format, scope, selected_ids)
+    })
+    .await
+    .map_err(|e| format!("Failed exporting discovered devices: {}", e))
+}
+
+#[tauri::command]
+fn set_device_discovery_interface(
+    interface_name: String,
+    state: State<'_, AppState>,
+) -> String {
+    state.engine.set_device_discovery_interface(interface_name)
+}
+
 #[tauri::command]
 async fn get_desktop_state(state: State<'_, AppState>) -> Result<DesktopTelemetryPayload, String> {
     let engine = state.engine.clone();
@@ -2130,6 +2433,37 @@ fn main() {
                         let _ = q_app_handle.emit("quality_packet_loss_update", &pkt);
                     }
                 });
+
+                // Opt-in automatic local device discovery scheduler (strictly disabled by default; pauses under high CPU load)
+                let dev_app_handle = app.handle().clone();
+                let dev_engine = engine.clone();
+                let dev_shutdown = shutdown.clone();
+                tauri::async_runtime::spawn(async move {
+                    while !dev_shutdown.load(Ordering::Relaxed) {
+                        tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+                        if dev_shutdown.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let cpu_pct = {
+                            let e = dev_engine.clone();
+                            tokio::task::spawn_blocking(move || e.current_cpu_usage_percent())
+                                .await
+                                .unwrap_or(0.0)
+                        };
+                        if let Some((_interval_secs, iface, method)) =
+                            dev_engine.device_discovery.should_auto_run_now(cpu_pct)
+                        {
+                            let _ = execute_device_discovery_and_emit(
+                                dev_app_handle.clone(),
+                                dev_engine.clone(),
+                                Some(iface),
+                                Some(method),
+                                None,
+                            )
+                            .await;
+                        }
+                    }
+                });
             }
 
             Ok(())
@@ -2258,6 +2592,27 @@ fn main() {
             update_network_quality_settings,
             clear_network_quality_history,
             export_network_quality_history,
+            get_device_discovery_dashboard,
+            get_device_discovery_interfaces,
+            get_device_discovery_status,
+            get_device_discovery_permissions,
+            start_device_discovery,
+            stop_device_discovery,
+            refresh_discovered_devices,
+            get_discovered_devices,
+            get_unknown_devices,
+            get_device_details,
+            update_discovered_device,
+            probe_single_device,
+            get_device_discovery_history,
+            get_device_discovery_statistics,
+            get_device_discovery_settings,
+            update_device_discovery_settings,
+            set_auto_discovery_config,
+            clear_device_discovery_history,
+            import_oui_vendor_database,
+            export_discovered_devices,
+            set_device_discovery_interface,
             get_desktop_state,
             get_desktop_config,
             update_desktop_config,

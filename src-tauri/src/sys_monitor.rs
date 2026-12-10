@@ -3,6 +3,13 @@ use crate::disk::DiskMonitor;
 use crate::gpu::GpuMonitor;
 use crate::memory::collect_memory_stats;
 use crate::models::{KillResult, NetworkInterface, ProcessInfo, SystemOverview};
+use crate::network::device_discovery::models::{
+    DeviceDetails, DeviceDiscoveryDashboard, DeviceDiscoveryInterface, DeviceDiscoveryPermissions,
+    DeviceDiscoverySettings, DeviceDiscoveryStatistics, DeviceDiscoveryStatus, DeviceExportResult,
+    DeviceExportScope, DeviceFilter, DeviceHistory, DeviceUpdateInput, NetworkDevice,
+    OuiImportResult,
+};
+use crate::network::device_discovery::DeviceDiscoveryEngine;
 use crate::network::dns::models::{
     DnsCacheInfo, DnsDiagnosticsReport, DnsDomainAnalytics, DnsDomainDetails, DnsExportResult,
     DnsHistoryResponse, DnsMonitoringStatus, DnsPerformanceMetrics, DnsPrivacySettings,
@@ -72,6 +79,7 @@ pub struct MonitorEngine {
     dns: Mutex<DnsMonitorManager>,
     security: Mutex<SecurityMonitorManager>,
     pub speed_test: Arc<SpeedTestEngine>,
+    pub device_discovery: Arc<DeviceDiscoveryEngine>,
     process_monitor: Mutex<ProcessMonitor>,
     static_platform: PlatformStaticInfo,
     boot_time_secs: u64,
@@ -106,6 +114,7 @@ impl MonitorEngine {
             dns: Mutex::new(DnsMonitorManager::new()),
             security: Mutex::new(SecurityMonitorManager::new()),
             speed_test: Arc::new(SpeedTestEngine::new()),
+            device_discovery: Arc::new(DeviceDiscoveryEngine::new()),
             process_monitor: Mutex::new(ProcessMonitor::new()),
             static_platform,
             boot_time_secs,
@@ -485,6 +494,8 @@ impl MonitorEngine {
         sec.flush_if_needed(true);
         drop(sec);
         self.speed_test.flush();
+        let _ = self.device_discovery.stop_discovery();
+        self.device_discovery.flush();
     }
 
     pub fn get_packet_capture_interfaces(&self) -> Vec<PacketCaptureInterface> {
@@ -1124,7 +1135,7 @@ impl MonitorEngine {
             let mut dns = self.dns.lock().unwrap();
             dns.get_server_configuration(&ov.interfaces)
         };
-        let dns_ips: Vec<String> = dns_cfg.servers.into_iter().map(|s| s.ip_address).collect();
+        let dns_ips: Vec<String> = dns_cfg.servers.into_iter().map(|s| s.address).collect();
         (ov.interfaces, dns_ips, ov.connection_status, ov.active_interface)
     }
 
@@ -1244,5 +1255,137 @@ impl MonitorEngine {
         self.speed_test
             .measure_single_target(host, port, method, http_url)
             .await
+    }
+
+    // =========================================================================
+    // Phase 9: Network Device Discovery Helpers
+    // =========================================================================
+
+    pub fn current_cpu_usage_percent(&self) -> f32 {
+        let mut sys = self.sys.lock().unwrap();
+        sys.refresh_cpu_usage();
+        sys.global_cpu_info().cpu_usage()
+    }
+
+    pub fn ingest_device_security_candidates(
+        &self,
+        candidates: Vec<crate::network::security::port_monitor::SecurityFindingCandidate>,
+    ) -> (
+        Vec<SecurityAlert>,
+        Vec<SecurityAlert>,
+        Vec<SecurityEvent>,
+        Vec<crate::network::security::models::SecurityNotificationDispatch>,
+    ) {
+        if !self.device_discovery.get_settings().enable_security_integration {
+            return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        }
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let mut sec = self.security.lock().unwrap();
+        sec.ingest_external_candidates(candidates, now_ms)
+    }
+
+    pub fn get_device_discovery_dashboard(
+        &self,
+        interface_name: Option<String>,
+    ) -> DeviceDiscoveryDashboard {
+        let ifaces = self.get_network_interfaces();
+        self.device_discovery
+            .get_dashboard(&ifaces, interface_name)
+    }
+
+    pub fn get_device_discovery_interfaces(&self) -> Vec<DeviceDiscoveryInterface> {
+        let ifaces = self.get_network_interfaces();
+        self.device_discovery.get_interfaces(&ifaces)
+    }
+
+    pub fn get_device_discovery_status(&self) -> DeviceDiscoveryStatus {
+        self.device_discovery.get_status()
+    }
+
+    pub fn get_device_discovery_permissions(&self) -> DeviceDiscoveryPermissions {
+        self.device_discovery.get_permissions()
+    }
+
+    pub fn stop_device_discovery(&self) -> DeviceDiscoveryStatus {
+        self.device_discovery.stop_discovery()
+    }
+
+    pub fn get_discovered_devices(&self, filter: Option<DeviceFilter>) -> Vec<NetworkDevice> {
+        self.device_discovery.get_devices(filter)
+    }
+
+    pub fn get_unknown_devices(&self) -> Vec<NetworkDevice> {
+        self.device_discovery.get_unknown_devices()
+    }
+
+    pub fn get_device_details(&self, device_id: String) -> Option<DeviceDetails> {
+        self.device_discovery.get_device_details(&device_id)
+    }
+
+    pub fn update_discovered_device(&self, input: DeviceUpdateInput) -> Result<NetworkDevice, String> {
+        self.device_discovery.update_device(input)
+    }
+
+    pub fn get_device_discovery_history(
+        &self,
+        period: Option<String>,
+        device_id: Option<String>,
+    ) -> DeviceHistory {
+        self.device_discovery
+            .get_history(period.as_deref(), device_id.as_deref())
+    }
+
+    pub fn get_device_discovery_statistics(&self) -> DeviceDiscoveryStatistics {
+        self.device_discovery.get_statistics()
+    }
+
+    pub fn get_device_discovery_settings(&self) -> DeviceDiscoverySettings {
+        self.device_discovery.get_settings()
+    }
+
+    pub fn update_device_discovery_settings(
+        &self,
+        settings: DeviceDiscoverySettings,
+    ) -> DeviceDiscoverySettings {
+        self.device_discovery.update_settings(settings)
+    }
+
+    pub fn set_auto_discovery_config(
+        &self,
+        enabled: bool,
+        interval_secs: Option<u64>,
+    ) -> DeviceDiscoverySettings {
+        self.device_discovery
+            .set_auto_discovery(enabled, interval_secs)
+    }
+
+    pub fn clear_device_discovery_history(&self) -> DeviceHistory {
+        self.device_discovery.clear_history()
+    }
+
+    pub fn import_oui_vendor_database(&self, file_path: String) -> OuiImportResult {
+        self.device_discovery.import_oui_database(&file_path)
+    }
+
+    pub fn export_discovered_devices(
+        &self,
+        file_path: String,
+        format: String,
+        scope: DeviceExportScope,
+        selected_ids: Option<Vec<String>>,
+    ) -> DeviceExportResult {
+        self.device_discovery.export(
+            &file_path,
+            &format,
+            scope,
+            &selected_ids.unwrap_or_default(),
+        )
+    }
+
+    pub fn set_device_discovery_interface(&self, interface_name: String) -> String {
+        self.device_discovery.set_selected_interface(interface_name)
     }
 }

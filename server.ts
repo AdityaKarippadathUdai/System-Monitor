@@ -12,6 +12,7 @@ import { buildSecurityGuide, hostWifiMonitor } from './server-wifi';
 import { hostDnsMonitor } from './server-dns';
 import { hostSecurityMonitor, type HostSecurityEvaluationInput } from './server-security';
 import { hostSpeedTestMonitor } from './server-speed-test';
+import { hostDeviceDiscoveryMonitor } from './server-devices';
 
 const app = express();
 const PORT = 3000;
@@ -23,7 +24,7 @@ async function collectHostQualityContext() {
   const ifaces = overview.interfaces as any[];
   const dnsServersCfg = await hostDnsMonitor.getServerConfiguration(ifaces).catch(() => ({ servers: [] }));
   const dnsServers = Array.isArray(dnsServersCfg?.servers)
-    ? dnsServersCfg.servers.map((s: any) => String(s.ipAddress || '')).filter(Boolean)
+    ? dnsServersCfg.servers.map((s: any) => String(s.address || s.ipAddress || '')).filter(Boolean)
     : [];
   return {
     interfaces: ifaces,
@@ -1738,6 +1739,175 @@ app.post('/api/network/speed-test/mock-endpoint/upload', (req, res) => {
   });
 });
 
+// Phase 9: Network Device Discovery Express API
+app.get('/api/network/devices/dashboard', async (req, res) => {
+  try {
+    const iface = typeof req.query.interfaceName === 'string' ? req.query.interfaceName : undefined;
+    res.json(await hostDeviceDiscoveryMonitor.getDashboard(iface));
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load device discovery dashboard' });
+  }
+});
+
+app.get('/api/network/devices/interfaces', async (_req, res) => {
+  try {
+    res.json(await hostDeviceDiscoveryMonitor.getInterfaces());
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to list discovery interfaces' });
+  }
+});
+
+app.post('/api/network/devices/interface', (req, res) => {
+  const name = String(req.body?.interfaceName || 'auto');
+  res.json({ interfaceName: hostDeviceDiscoveryMonitor.setSelectedInterface(name) });
+});
+
+app.get('/api/network/devices/status', (_req, res) => {
+  res.json(hostDeviceDiscoveryMonitor.getStatus());
+});
+
+app.get('/api/network/devices/permissions', (_req, res) => {
+  res.json(hostDeviceDiscoveryMonitor.getPermissions());
+});
+
+app.get('/api/network/devices/statistics', (_req, res) => {
+  res.json(hostDeviceDiscoveryMonitor.getStatistics());
+});
+
+app.get('/api/network/devices/unknown', (_req, res) => {
+  res.json(hostDeviceDiscoveryMonitor.getUnknownDevices());
+});
+
+app.get('/api/network/devices/history', (req, res) => {
+  const period = typeof req.query.period === 'string' ? req.query.period : '24h';
+  const deviceId = typeof req.query.deviceId === 'string' ? req.query.deviceId : undefined;
+  res.json(hostDeviceDiscoveryMonitor.getHistory(period, deviceId));
+});
+
+app.delete('/api/network/devices/history', (_req, res) => {
+  res.json(hostDeviceDiscoveryMonitor.clearHistory());
+});
+
+app.get('/api/network/devices/settings', (_req, res) => {
+  res.json(hostDeviceDiscoveryMonitor.getSettings());
+});
+
+app.put('/api/network/devices/settings', (req, res) => {
+  res.json(hostDeviceDiscoveryMonitor.updateSettings(req.body || {}));
+});
+
+app.post('/api/network/devices/auto-discovery', (req, res) => {
+  const enabled = Boolean(req.body?.enabled);
+  const intervalSecs = req.body?.intervalSecs != null ? Number(req.body.intervalSecs) : undefined;
+  res.json(hostDeviceDiscoveryMonitor.setAutoDiscovery(enabled, intervalSecs));
+});
+
+app.post('/api/network/devices/oui-import', (req, res) => {
+  const filePath = String(req.body?.filePath || '');
+  const result = hostDeviceDiscoveryMonitor.importOuiDatabase(filePath);
+  if (!result.success) return res.status(400).json(result);
+  res.json(result);
+});
+
+app.get('/api/network/devices/export', (req, res) => {
+  const fmt = String(req.query.format || 'csv').toLowerCase() === 'json' ? 'json' : 'csv';
+  const scope = (typeof req.query.scope === 'string' ? req.query.scope : 'all') as any;
+  const selectedIds =
+    typeof req.query.selectedIds === 'string'
+      ? req.query.selectedIds.split(',').filter(Boolean)
+      : [];
+  const exported = hostDeviceDiscoveryMonitor.exportBuffer(fmt, scope, selectedIds);
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  res.setHeader('Content-Type', exported.mime);
+  res.setHeader('Content-Disposition', `attachment; filename="sysmon-devices-${ts}.${fmt}"`);
+  res.setHeader('X-Export-Count', String(exported.count));
+  res.send(exported.content);
+});
+
+app.post('/api/network/devices/export', (req, res) => {
+  const filePath = String(req.body?.filePath || '');
+  const fmt = String(req.body?.format || 'csv').toLowerCase() === 'json' ? 'json' : 'csv';
+  const scope = (req.body?.scope || 'all') as any;
+  const selectedIds = Array.isArray(req.body?.selectedIds) ? req.body.selectedIds.map(String) : [];
+  res.json(hostDeviceDiscoveryMonitor.exportToFile(filePath, fmt, scope, selectedIds));
+});
+
+app.post('/api/network/devices/scan/start', async (req, res) => {
+  try {
+    const interfaceName = req.body?.interfaceName ? String(req.body.interfaceName) : undefined;
+    const method = req.body?.method || undefined;
+    const tcpPorts = Array.isArray(req.body?.tcpPorts) ? req.body.tcpPorts.map(Number) : undefined;
+    const dash = await hostDeviceDiscoveryMonitor.startDiscovery(interfaceName, method, tcpPorts);
+    res.json(dash);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Device discovery failed' });
+  }
+});
+
+app.post('/api/network/devices/scan/stop', (_req, res) => {
+  res.json(hostDeviceDiscoveryMonitor.stopDiscovery());
+});
+
+app.post('/api/network/devices/refresh', async (req, res) => {
+  try {
+    const interfaceName = req.body?.interfaceName ? String(req.body.interfaceName) : undefined;
+    const dash = await hostDeviceDiscoveryMonitor.startDiscovery(interfaceName);
+    res.json(dash);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Device refresh failed' });
+  }
+});
+
+app.get('/api/network/devices/list', (req, res) => {
+  const rawTrust = typeof req.query.trustFilter === 'string' ? req.query.trustFilter : undefined;
+  const trustFilter =
+    rawTrust && ['all', 'trusted', 'unknown', 'ignored', 'favorites', 'new', 'ip_changed'].includes(rawTrust)
+      ? (rawTrust as 'all' | 'trusted' | 'unknown' | 'ignored' | 'favorites' | 'new' | 'ip_changed')
+      : undefined;
+  const sortOrder = req.query.sortOrder === 'asc' || req.query.sortOrder === 'desc' ? req.query.sortOrder : undefined;
+
+  res.json(
+    hostDeviceDiscoveryMonitor.getDevices({
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      category: typeof req.query.category === 'string' ? req.query.category : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      trustFilter,
+      interfaceName: typeof req.query.interfaceName === 'string' ? req.query.interfaceName : undefined,
+      sortBy: (typeof req.query.sortBy === 'string' ? req.query.sortBy : undefined) as any,
+      sortOrder,
+    })
+  );
+});
+
+app.post('/api/network/devices/:id/probe', async (req, res) => {
+  try {
+    const includeTcpPorts = Boolean(req.body?.includeTcpPorts);
+    const tcpPorts = Array.isArray(req.body?.tcpPorts) ? req.body.tcpPorts.map(Number) : undefined;
+    res.json(await hostDeviceDiscoveryMonitor.probeSingleDevice(req.params.id, includeTcpPorts, tcpPorts));
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed to probe device' });
+  }
+});
+
+app.patch('/api/network/devices/:id', (req, res) => {
+  try {
+    res.json(
+      hostDeviceDiscoveryMonitor.updateDevice({
+        ...(req.body || {}),
+        deviceId: req.params.id,
+      })
+    );
+  } catch (err: any) {
+    res.status(404).json({ error: err?.message || 'Device not found' });
+  }
+});
+
+app.get('/api/network/devices/:id', (req, res) => {
+  const details = hostDeviceDiscoveryMonitor.getDeviceDetails(req.params.id);
+  if (!details) return res.status(404).json({ error: 'Device not found' });
+  res.json(details);
+});
+
 // Desktop Experience Host API endpoints (Web / Preview mode)
 const DESKTOP_CONFIG_FILE = path.join(os.tmpdir(), 'sysmon-pro-desktop-config.json');
 
@@ -2082,6 +2252,7 @@ async function startServer() {
 }
 
 const shutdownPacketCapture = () => {
+  hostDeviceDiscoveryMonitor.stopAll();
   hostSpeedTestMonitor.stopAll();
   hostSecurityMonitor.flushToDisk(true);
   void hostDnsMonitor.stopMonitoring([]);

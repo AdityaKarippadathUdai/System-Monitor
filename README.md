@@ -55,7 +55,7 @@ SysMon Pro organizes live system telemetry into eight dedicated views backed by 
 | **Memory** | Physical RAM breakdown (Total, Used, Available, Free, Cached, Buffers), Swap / Windows Page File usage, total Virtual / Commit memory utilization, and hardware DIMM type/speed when exposed by the OS. |
 | **GPU** | Multi-GPU detection prioritizing discrete GPUs (`dGPU`) while keeping integrated graphics (`iGPU`) selectable. Tracks GPU utilization, dedicated VRAM usage/budget, temperature, board power draw vs. power limit, core/memory clocks, fan speed, PCI bus ID / LUID, driver version, and compute API (`CUDA` / `DirectX 12 / DXGI` / `OpenGL / Vulkan`). |
 | **Disk** | Enumerates mounted filesystems/drive letters, flags the OS system partition (`/` on Linux, `SystemDrive` on Windows), classifies SSD/NVMe vs. HDD vs. Removable storage, and tracks live read/write throughput (bytes/sec), IOPS, and Linux NVMe `hwmon` temperatures. |
-| **Network** | Unified multi-tab Network Diagnostics center: **Overview** (interfaces, bandwidth charts, ping target monitor), **Applications** (per-process network attribution & alerts), **Connections** (live OS sockets, lifecycle events, listening ports), **Packet Monitor** (live packet capture, L2–L7 decoding, display vs BPF capture filters, interactive hex viewer, `.pcap`/`.pcapng` export), **Wi-Fi Analyzer** (active link diagnostics, real OS nearby AP scanner, live signal RSSI/% charts, 2.4/5/6 GHz channel & band analysis, local OUI vendor lookup, and local AP history), and **DNS Monitor** (opt-in live wire DNS inspection, RFC 1035/EDNS0 record decoding, query-response latency correlation, OS resolver & cache discovery, passive & single-shot diagnostics, and local-only history/CSV/JSON export). |
+| **Network** | Unified multi-tab Network Diagnostics center: **Overview** (interfaces, bandwidth charts, ping target monitor), **Applications** (per-process network attribution & alerts), **Connections** (live OS sockets, lifecycle events, listening ports), **Packet Monitor** (live packet capture, L2–L7 decoding, display vs BPF capture filters, interactive hex viewer, `.pcap`/`.pcapng` export), **Wi-Fi Analyzer** (active link diagnostics, real OS nearby AP scanner, live signal RSSI/% charts, 2.4/5/6 GHz channel & band analysis, local OUI vendor lookup, and local AP history), **DNS Monitor** (opt-in live wire DNS inspection, RFC 1035/EDNS0 record decoding, query-response latency correlation, OS resolver & cache discovery, passive & single-shot diagnostics, and local-only history/CSV/JSON export), **Security** (passive anomaly & port inspection, rule/allowlist management, baseline tracking, and local-network device alerts), **Speed & Quality** (real HTTP/TLS throughput, multi-stream download/upload, latency/jitter/packet-loss benchmarking, and history), and **Devices** (local LAN device discovery, OS neighbor/ARP inspection, offline IEEE OUI vendor lookup, availability RTT monitoring, unknown-device triage, and history/CSV/JSON export). |
 | **Settings** | Controls polling intervals (`250ms` Turbo 4 Hz, `500ms`, `1000ms`, `1500ms`, `2000ms`, `5000ms`), chart timeframe (`30s`, `60s`, `120s`), temperature unit (`°C` / `°F`), CPU/GPU temperature badge toggles, compact process table toggle, live IPC latency/throughput diagnostics + 25-sample IPC speed benchmark, static hardware inspection, and **JSON telemetry snapshot export**. |
 
 Additional global controls include **Pause / Resume** telemetry freezing in the header, persistent settings in `localStorage` (`sysmon_settings`), and desktop system tray integration.
@@ -155,6 +155,46 @@ The **DNS Monitor** tab inside **Network** (`Network -> DNS Monitor`) provides o
 
 ---
 
+## Network Security Monitor (Phase 7)
+
+The **Security** tab inside **Network** (`Network -> Security`) correlates live sockets, listening ports, DNS transactions, Wi-Fi security status, and local device discovery anomalies into explainable alerts without fabricating threats.
+
+- **Local-Only Heuristics & Explainability**: Evaluates outbound socket anomalies, unexpected listening ports, DNS anomalies, weak/open Wi-Fi security, and local LAN device events (`device_new_discovered`, `device_unknown_discovered`, `device_ip_changed`, `device_flapping_presence`).
+- **Rule & Allowlist Controls**: Supports per-rule enable/disable, severity tuning, allowlist exemptions (process/IP/port/domain), alert status triage (`active`, `acknowledged`, `resolved`, `dismissed`), investigator notes, baseline learning/reset, and CSV/JSON alert export.
+
+---
+
+## Network Speed & Quality (Phase 8)
+
+The **Speed & Quality** tab inside **Network** (`Network -> Speed & Quality`) measures real internet throughput, latency, jitter, and packet loss using explicit user-initiated tests.
+
+- **Real Throughput & Latency Benchmarks**: Runs configurable single/multi-stream HTTP/TLS download and upload probes alongside ICMP/TCP latency, jitter, and loss measurements against built-in or user-added servers, reporting live progress events (`speed_test_progress`, `speed_test_sample`, `speed_test_completed`).
+- **Local Test History**: Persists historical speed & quality runs locally with trend charts, server diagnostics, and clean cancellation on app exit or user abort.
+
+---
+
+## Network Device Discovery (Phase 9)
+
+The **Devices** tab inside **Network** (`Network -> Devices`) discovers devices on active local subnets across **Ubuntu/Linux**, **Arch Linux**, and **Windows** using real OS networking primitives without synthetic devices or public-IP scanning.
+
+### Discovery Architecture & OS Mechanisms
+- **Strict Local Subnet Scoping**: Enumerates active private/link-local interfaces (`RFC 1918`, `RFC 6598`, `169.254.0.0/16`, `fe80::/10`, `fc00::/7`) and enforces a hard guard blocking discovery scans on public internet ranges. Large prefixes (`< /22`) are bounded safely unless expanded in settings.
+- **Linux Native (`#[cfg(target_os = "linux")]`)**: Queries kernel neighbor/ARP state via **Netlink `RTM_GETNEIGH`**, `/proc/net/arp`, and `ip neigh show`, paired with bounded OS `ping` (ICMP) sweeps, optional bounded local TCP port probes (`22, 80, 443, 445, 554, 631, 3389, 5353, 8008, 8080, 9100`), reverse DNS (`getnameinfo`), mDNS `.local` queries, pure-Rust RFC 1002 UDP `137` NetBIOS (`NBSTAT`), and `/etc/hosts` hints.
+- **Windows Native (`#[cfg(target_os = "windows")]`)**: Queries `GetIpNetTable2` (IPv4/IPv6 neighbor cache) and `SendARP` (subnet ARP sweep), OS `ping` (`CREATE_NO_WINDOW`), optional bounded TCP connect probes, reverse DNS / mDNS / NetBIOS (`NBSTAT`), and `%SystemRoot%\System32\drivers\etc\hosts` hints.
+- **Offline IEEE OUI & Randomized MAC Detection**: Resolves MAC OUI prefixes offline against an embedded IEEE OUI registry plus user-imported local OUI files (`oui.txt`, CSV, JSON). Detects locally-administered / randomized MAC addresses (`0x02` bit) and labels inferred device categories honestly as *inferred/likely* rather than authoritative hardware models.
+
+### Privacy, Controls, History & Security Integration
+- **No Unprompted Background Scanning**: Automatic discovery (`autoDiscoveryEnabled`) is **off by default** and pauses automatically when host CPU load exceeds the configured threshold (default `85%`).
+- **Device Inventory & Lifecycle History**: Tracks stable device identity (normalized MAC when available, fallback to interface-scoped IP), IP change history, availability probes (`Probe Now`), Recharts RTT latency history, custom labels/notes/categories, **Trust / Ignore / Favorite** flags, unknown-device triage, and local-only `device_discovery_history.json` persistence with `1h`–`all` timeline filtering and scoped CSV/JSON export (`all`, `online`, `unknown`, `selected`).
+- **Security Monitor Integration**: Emits device lifecycle security candidates (`device_new_discovered`, `device_unknown_discovered`, `device_ip_changed`, `device_flapping_presence`) directly into the Phase 7 Security Engine when enabled.
+
+### Device Discovery Troubleshooting
+- **Host Preview (Express) vs. Native Tauri**: Browser mode uses `/api/network/devices/*` (`server-devices.ts`) with OS `ip neigh`/`arp`/`ping` and pure-JS NetBIOS/TCP probes; native Tauri uses direct Linux Netlink or Windows `GetIpNetTable2`/`SendARP` without spawning ARP helper tools.
+- **Zero Results on Virtual/VPN Adapters**: Ensure the selected interface is a physical/local LAN or Wi-Fi subnet (`RFC 1918`). Loopback and unrouted tunnel interfaces are excluded or read-only.
+- **Unknown Vendor / Randomized MAC**: Modern iOS, Android, Windows, and macOS clients often rotate locally-administered MAC addresses (`02`/`06`/`0A`/`0E` second hex nibble), which have no IEEE OUI vendor assignment and are flagged transparently as `Randomized / Locally Administered MAC`.
+
+---
+
 ## Tech Stack
 
 | Layer | Technologies |
@@ -214,6 +254,12 @@ Registered in `src-tauri/src/main.rs`:
 | `wifi_connection_stream` / `wifi_signal_stream` / `wifi_scan_started` / `wifi_scan_completed` / `wifi_scan_error` / `wifi_networks_updated` | Events | `WifiConnection`, `WifiSignalMeasurement`, `WifiScanStatus`, `WifiScanResult`, `WifiScanError` | Passive Wi-Fi link & signal streaming (active only while viewing Wi-Fi Analyzer) and scan lifecycle notifications. |
 | `start_dns_monitoring` / `stop_dns_monitoring` / `get_dns_*` / `run_dns_diagnostic` / `set_dns_*` / `export_dns_history` / `clear_dns_history` | Commands | `interfaceName`, `DnsQueryFilter`, `queryId`, `window`, `targetServer`, `testDomain`, `persistHistory`, `retentionDays`, `format`, `filePath` | Phase 6 DNS Monitor opt-in capture control, live/filtered transactions, RFC 1035 details, OS resolver & cache inspection, performance metrics, domain analytics, single-shot diagnostics, and local CSV/JSON export. |
 | `dns_query_stream` / `dns_statistics_stream` / `dns_performance_stream` / `dns_monitor_status` / `dns_monitor_error` / `dns_diagnostic_*` | Events | `DnsStreamBatch`, `DnsStatistics`, `DnsPerformanceMetrics`, `DnsMonitoringStatus`, `DnsDiagnosticsReport` | Batched live DNS query telemetry (`300ms`), resolver statistics, latency updates, and diagnostic completion events. |
+| `get_security_*` / `update_security_*` / `set_security_monitoring_enabled` / `*_security_allowlist*` / `classify_security_listening_port` / `reset_security_baseline` / `clear_security_history` / `export_security_alerts` | Commands | `SecurityAlertFilter`, `SecuritySettings`, `SecurityAllowlistInput`, `format`, `filePath` | Phase 7 Security Monitor overview, alert triage, rules, allowlist exemptions, listening port & endpoint classification, baseline control, and alert export. |
+| `security_overview_stream` / `security_alert_created` / `security_alert_updated` / `security_event_stream` / `security_statistics_stream` / `security_monitor_status` / `security_notification_dispatch` | Events | `SecurityOverviewPayload`, `SecurityAlert`, `SecurityEvent`, `SecurityNotification` | Real-time security evaluation stream, alert creation/update notifications, and rule trigger events. |
+| `start_network_speed_test` / `cancel_network_speed_test` / `get_speed_test_*` / `refresh_speed_test_servers` / `add_speed_test_server` / `remove_speed_test_server` / `select_speed_test_server` / `export_speed_test_history` / `clear_speed_test_history` | Commands | `SpeedTestStartRequest`, `SpeedTestServer`, `HistoryPeriod`, `format`, `filePath` | Phase 8 Network Speed & Quality test lifecycle, server selection, live progress polling, and historical exports. |
+| `speed_test_progress` / `speed_test_sample` / `speed_test_completed` / `speed_test_error` | Events | `SpeedTestProgress`, `SpeedTestSample`, `SpeedTestResult` | Real-time throughput/latency samples and completion/error events during active speed tests. |
+| `get_device_discovery_*` / `start_device_discovery` / `stop_device_discovery` / `refresh_discovered_devices` / `get_discovered_devices` / `get_unknown_devices` / `get_device_details` / `update_discovered_device` / `probe_single_device` / `update_device_discovery_settings` / `import_device_oui_database` / `clear_device_discovery_history` / `export_discovered_devices` / `set_device_discovery_interface` | Commands | `interfaceName`, `DeviceDiscoveryMethod`, `DeviceFilter`, `DeviceUpdateInput`, `DeviceDiscoverySettings`, `DeviceExportFormat`, `DeviceExportScope` | Phase 9 Network Device Discovery scans, interface/permission inspection, single-device RTT & port probing, identity/trust editing, offline OUI import, history, and scoped CSV/JSON export. |
+| `device_discovery_started` / `device_discovery_progress` / `device_discovered` / `device_updated` / `device_status_changed` / `device_discovery_completed` / `device_discovery_error` / `device_discovery_history_updated` | Events | `DeviceDiscoveryStatus`, `DeviceDiscoveryProgress`, `NetworkDevice`, `DeviceStatusChangeEvent`, `DeviceDiscoveryDashboardPayload`, `DeviceDiscoveryHistoryPayload` | Live discovery progress, newly observed/updated devices, online/offline/IP-change transitions, and timeline history updates. |
 
 ### Express HTTP REST Endpoints (Web Mode)
 Served on `http://0.0.0.0:3000` by `server.ts`:
@@ -228,6 +274,9 @@ Served on `http://0.0.0.0:3000` by `server.ts`:
 | `GET/POST /api/network/packets/*` | `start`, `stop`, `pause`, `resume`, `clear`, `interfaces`, `permissions`, `status`, `statistics`, `filter/display`, `filter/capture`, `export`, `:id` | Phase 4 Live Packet Monitor API backed by Linux `AF_PACKET` host worker and `.pcap`/`.pcapng` binary export. |
 | `GET/POST/DELETE /api/network/wifi/*` | `capabilities`, `interfaces`, `connection`, `scan`, `scan/stop`, `scan/status`, `scan/auto`, `networks`, `networks/:id`, `signal-history`, `channels`, `bands`, `history`, `history/retention`, `security/guide` | Phase 5 Wi-Fi Analyzer API powered by host `HostWifiMonitor` (`server-wifi.ts`). |
 | `GET/POST/DELETE /api/network/dns/*` | `status`, `start`, `stop`, `queries`, `queries/:id`, `servers`, `statistics`, `analytics/domains`, `analytics/domain`, `performance`, `history`, `privacy`, `export`, `diagnostics`, `diagnostics/run`, `cache` | Phase 6 DNS Monitor API powered by host `HostDnsMonitor` (`server-dns.ts`). |
+| `GET/POST/PUT/DELETE /api/network/security/*` | `overview`, `status`, `statistics`, `alerts`, `alerts/:id`, `alerts/:id/status`, `alerts/:id/notes`, `events`, `rules`, `rules/:id`, `settings`, `monitoring`, `allowlist`, `ports`, `ports/:id/classify`, `endpoints`, `baseline`, `anomalies`, `history`, `export` | Phase 7 Security Monitor API powered by host `HostSecurityMonitor` (`server-security.ts`). |
+| `GET/POST/DELETE /api/network/speed-test/*` | `dashboard`, `start`, `cancel`, `progress`, `servers`, `servers/:id/select`, `history`, `history/clear`, `export`, `download-probe`, `upload-probe`, `ping-probe` | Phase 8 Speed & Quality API powered by host `HostSpeedTestMonitor` (`server-speedtest.ts`). |
+| `GET/POST/PATCH/PUT/DELETE /api/network/devices/*` | `dashboard`, `interfaces`, `interface`, `permissions`, `status`, `scan/start`, `scan/stop`, `refresh`, `list`, `unknown`, `history`, `statistics`, `settings`, `auto-discovery`, `oui-import`, `export`, `:id`, `:id/probe` | Phase 9 Network Device Discovery API powered by host `HostDeviceDiscoveryMonitor` (`server-devices.ts`). |
 
 ### Unified Telemetry Data Contracts
 - **`SystemOverview`** (`src/types/system.ts` ↔ `src-tauri/src/models.rs`):
@@ -554,15 +603,13 @@ Three independent workflows build artifacts on pushes to `main`/`master`, pull r
 │   ├── generate_app_icon.py            # Generates desktop/mobile app icon assets
 │   └── setup-windows-cross-compile.sh  # Installs LLVM/Clang/LLD/NSIS/cargo-xwin on Ubuntu
 ├── src/
-│   ├── components/                     # CircularProgress, CpuCoreGrid, DiskCard, GpuCard, Header,
-│   │                                   # LiveChart, NetworkCard, ProcessDetails, ProcessTable,
-│   │                                   # ResourceCard, Sidebar, StatusIndicator, SystemDetails,
-│   │                                   # SystemInfo, UsageBar
+│   ├── components/                     # Core UI + network/{applications,connections,packets,wifi,dns,security,speed-test,devices}/
 │   ├── hooks/                          # useSystemStats (Tauri event stream + HTTP polling), useProcesses
 │   ├── pages/                          # Overview, Processes, Cpu, Memory, Gpu, Disk, Network, Settings
 │   ├── services/                       # systemMonitor.ts, tauriBridge.ts (IPC + REST fallback + benchmark)
 │   ├── store/                          # systemStore.ts (Zustand state, settings, history buffer)
-│   ├── types/                          # system.ts, process.ts (camelCase contracts)
+│   ├── stores/                         # network, application-network, connection, packet, wifi, dns, security, speed-test, device-discovery stores
+│   ├── types/                          # system.ts, process.ts, network.ts, devices.ts, security.ts, speed-test.ts
 │   ├── utils/                          # Null-safe formatters returning 'N/A' for missing sensors
 │   ├── App.tsx                         # Main shell, sidebar navigation, responsive header
 │   ├── index.css                       # Tailwind CSS v4 entry and custom utility styles
@@ -575,7 +622,7 @@ Three independent workflows build artifacts on pushes to `main`/`master`, pull r
 │   │   ├── disk/                       # mod.rs (/proc/diskstats & Windows PDH \LogicalDisk(*))
 │   │   ├── gpu/                        # mod.rs, detection.rs, nvidia.rs (NVML/nvidia-smi), amd.rs, intel.rs
 │   │   ├── memory/                     # mod.rs (/proc/meminfo & GlobalMemoryStatusEx + PDH)
-│   │   ├── network/                    # Overview, applications, connections, packets, wifi/, and dns/ (Phase 6 DNS Monitor)
+│   │   ├── network/                    # Overview, applications, connections, packet_monitor/, wifi/, dns/, security/, speed_test/, device_discovery/
 │   │   ├── platform/                   # mod.rs, linux.rs, windows.rs (OS detection, DMI/Registry, thread counts)
 │   │   ├── processes/                  # mod.rs (process inspection & guarded SIGTERM / WM_CLOSE + TerminateProcess)
 │   │   ├── models.rs                   # Unified Serde camelCase telemetry structs
@@ -584,7 +631,10 @@ Three independent workflows build artifacts on pushes to `main`/`master`, pull r
 │   ├── Cargo.toml                      # Rust dependencies & Windows 0.52 Win32/PDH/DXGI features
 │   ├── tauri.conf.json                 # Primary Tauri v2 + Windows NSIS/WiX bundle config
 │   └── tauri.linux.conf.json           # Linux .deb / .AppImage bundle override
+├── server-devices.ts                   # Express Phase 9 HostDeviceDiscoveryMonitor (neighbor/ARP, OUI, ping/TCP, history, export)
 ├── server-dns.ts                       # Express Phase 6 DNS Monitor parser, correlator, OS discovery & diagnostics
+├── server-security.ts                  # Express Phase 7 Security Monitor engine, rules, allowlists & alert store
+├── server-speedtest.ts                 # Express Phase 8 Speed & Quality throughput/latency/jitter worker & history
 ├── server-wifi.ts                      # Express Phase 5 Wi-Fi Analyzer host collector & parsers
 ├── server.ts                           # Express + Vite/static production server (port 3000)
 ├── package.json                        # Scripts & frontend/Node dependencies

@@ -407,6 +407,95 @@ impl SecurityMonitorManager {
         }
     }
 
+    pub fn ingest_external_candidates(
+        &mut self,
+        candidates: Vec<SecurityFindingCandidate>,
+        now_ms: u64,
+    ) -> (
+        Vec<SecurityAlert>,
+        Vec<SecurityAlert>,
+        Vec<SecurityEvent>,
+        Vec<SecurityNotificationDispatch>,
+    ) {
+        if !self.settings.monitoring_enabled || candidates.is_empty() {
+            return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        }
+
+        let rule_map = rule_map_from_settings(&self.settings);
+        let mut new_alerts = Vec::new();
+        let mut updated_alerts = Vec::new();
+        let mut new_events = Vec::new();
+        let mut notifications = Vec::new();
+
+        for mut cand in candidates {
+            if let Some(cfg) = rule_map.get(&cand.rule_id) {
+                if !cfg.enabled {
+                    continue;
+                }
+                cand.severity = cfg.severity;
+            }
+            if self
+                .allowlist
+                .match_and_record(&cand.evidence, now_ms)
+                .is_some()
+            {
+                self.dirty_config = true;
+                continue;
+            }
+
+            let rule_id = cand.rule_id.clone();
+            let rule_cd = rule_map
+                .get(&rule_id)
+                .map(|r| r.cooldown_seconds)
+                .unwrap_or(300);
+
+            match self.alerts.upsert_candidate(
+                cand,
+                self.settings.alert_deduplication_secs,
+                rule_cd,
+                now_ms,
+                self.settings.max_stored_alerts,
+            ) {
+                UpsertAlertOutcome::Created(alert) => {
+                    let ev = self.timeline.push(
+                        now_ms,
+                        alert.category,
+                        alert.severity,
+                        "alert_created",
+                        alert.title.clone(),
+                        alert.description.clone(),
+                        &alert.source_module,
+                        Some(alert.id.clone()),
+                        alert.primary_evidence.clone(),
+                        self.settings.max_stored_events,
+                    );
+                    self.alerts.link_event_id(&alert.id, &ev.id);
+                    new_events.push(ev);
+                    if let Some(notif) = self.notifier.evaluate_alert(
+                        &alert,
+                        true,
+                        &self.settings.notifications,
+                        rule_map.get(&rule_id),
+                        now_ms,
+                    ) {
+                        self.alerts.mark_notified(&alert.id, now_ms);
+                        notifications.push(notif);
+                    }
+                    new_alerts.push(alert);
+                    self.dirty_data = true;
+                }
+                UpsertAlertOutcome::Updated(alert) => {
+                    updated_alerts.push(alert);
+                    self.dirty_data = true;
+                }
+                UpsertAlertOutcome::SuppressedByCooldown => {}
+            }
+        }
+
+        self.flush_if_needed(false);
+        (new_alerts, updated_alerts, new_events, notifications)
+    }
+
     pub fn build_overview_with_inputs(
         &self,
         net_overview: Option<&NetworkTrafficOverview>,

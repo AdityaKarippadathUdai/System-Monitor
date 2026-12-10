@@ -119,6 +119,25 @@ import type {
   SpeedTestResult,
   SpeedTestServer,
 } from '../types/speed-test';
+import type {
+  DeviceDetails,
+  DeviceDiscoveryDashboard,
+  DeviceDiscoveryInterface,
+  DeviceDiscoveryPermissions,
+  DeviceDiscoveryProgress,
+  DeviceDiscoverySettings,
+  DeviceDiscoveryStatistics,
+  DeviceDiscoveryStatus,
+  DeviceEvent,
+  DeviceExportResult,
+  DeviceExportScope,
+  DeviceFilter,
+  DeviceHistory,
+  DeviceUpdateInput,
+  DiscoveryMethod,
+  NetworkDevice,
+  OuiImportResult,
+} from '../types/devices';
 import { ProcessInfo } from '../types/process';
 import {
   isTauriEnvironment,
@@ -354,6 +373,50 @@ export interface ISystemMonitorService {
     format: 'csv' | 'json',
     filePath?: string
   ): Promise<SpeedTestExportResult>;
+
+  // Phase 9 Network Device Discovery APIs
+  subscribeToDeviceDiscoveryStarted(handler: (status: DeviceDiscoveryStatus) => void): Promise<UnlistenFn>;
+  subscribeToDeviceDiscoveryProgress(handler: (progress: DeviceDiscoveryProgress) => void): Promise<UnlistenFn>;
+  subscribeToDeviceDiscoveryCompleted(handler: (dashboard: DeviceDiscoveryDashboard) => void): Promise<UnlistenFn>;
+  subscribeToDeviceDiscoveryError(handler: (error: string) => void): Promise<UnlistenFn>;
+  subscribeToDeviceDiscovered(handler: (device: NetworkDevice) => void): Promise<UnlistenFn>;
+  subscribeToDeviceUpdated(handler: (device: NetworkDevice) => void): Promise<UnlistenFn>;
+  subscribeToDeviceStatusChanged(handler: (event: DeviceEvent) => void): Promise<UnlistenFn>;
+  subscribeToDeviceHistoryUpdated(handler: (history: DeviceHistory) => void): Promise<UnlistenFn>;
+  getDeviceDiscoveryDashboard(interfaceName?: string | null): Promise<DeviceDiscoveryDashboard>;
+  getDeviceDiscoveryInterfaces(): Promise<DeviceDiscoveryInterface[]>;
+  getDeviceDiscoveryStatus(): Promise<DeviceDiscoveryStatus>;
+  getDeviceDiscoveryPermissions(): Promise<DeviceDiscoveryPermissions>;
+  startDeviceDiscovery(
+    interfaceName?: string | null,
+    method?: DiscoveryMethod | null,
+    tcpPorts?: number[] | null
+  ): Promise<DeviceDiscoveryDashboard>;
+  stopDeviceDiscovery(): Promise<DeviceDiscoveryStatus>;
+  refreshDiscoveredDevices(interfaceName?: string | null): Promise<DeviceDiscoveryDashboard>;
+  getDiscoveredDevices(filter?: DeviceFilter | null): Promise<NetworkDevice[]>;
+  getUnknownDevices(): Promise<NetworkDevice[]>;
+  getDeviceDetails(deviceId: string): Promise<DeviceDetails | null>;
+  updateDiscoveredDevice(input: DeviceUpdateInput): Promise<NetworkDevice>;
+  probeSingleDevice(
+    deviceId: string,
+    includeTcpPorts?: boolean,
+    tcpPorts?: number[] | null
+  ): Promise<NetworkDevice>;
+  getDeviceDiscoveryHistory(period?: string | null, deviceId?: string | null): Promise<DeviceHistory>;
+  getDeviceDiscoveryStatistics(): Promise<DeviceDiscoveryStatistics>;
+  getDeviceDiscoverySettings(): Promise<DeviceDiscoverySettings>;
+  updateDeviceDiscoverySettings(settings: DeviceDiscoverySettings): Promise<DeviceDiscoverySettings>;
+  setAutoDiscoveryConfig(enabled: boolean, intervalSecs?: number | null): Promise<DeviceDiscoverySettings>;
+  clearDeviceDiscoveryHistory(): Promise<DeviceHistory>;
+  importOuiVendorDatabase(filePath: string): Promise<OuiImportResult>;
+  exportDiscoveredDevices(
+    format: 'csv' | 'json',
+    scope?: DeviceExportScope,
+    selectedIds?: string[],
+    filePath?: string
+  ): Promise<DeviceExportResult>;
+  setDeviceDiscoveryInterface(interfaceName: string): Promise<string>;
 }
 
 class RealSystemMonitorService implements ISystemMonitorService {
@@ -2301,6 +2364,381 @@ class RealSystemMonitorService implements ISystemMonitorService {
       bytesWritten: blob.size,
       error: null,
     };
+  }
+
+  // =========================================================================
+  // Phase 9: Network Device Discovery
+  // =========================================================================
+
+  async subscribeToDeviceDiscoveryStarted(
+    handler: (status: DeviceDiscoveryStatus) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<DeviceDiscoveryStatus>('device_discovery_started', handler);
+  }
+
+  async subscribeToDeviceDiscoveryProgress(
+    handler: (progress: DeviceDiscoveryProgress) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<DeviceDiscoveryProgress>('device_discovery_progress', handler);
+  }
+
+  async subscribeToDeviceDiscoveryCompleted(
+    handler: (dashboard: DeviceDiscoveryDashboard) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<DeviceDiscoveryDashboard>('device_discovery_completed', handler);
+  }
+
+  async subscribeToDeviceDiscoveryError(handler: (error: string) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<string>('device_discovery_error', handler);
+  }
+
+  async subscribeToDeviceDiscovered(handler: (device: NetworkDevice) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<NetworkDevice>('device_discovered', handler);
+  }
+
+  async subscribeToDeviceUpdated(handler: (device: NetworkDevice) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<NetworkDevice>('device_updated', handler);
+  }
+
+  async subscribeToDeviceStatusChanged(handler: (event: DeviceEvent) => void): Promise<UnlistenFn> {
+    return await listenToTauriStream<DeviceEvent>('device_status_changed', handler);
+  }
+
+  async subscribeToDeviceHistoryUpdated(
+    handler: (history: DeviceHistory) => void
+  ): Promise<UnlistenFn> {
+    return await listenToTauriStream<DeviceHistory>('device_discovery_history_updated', handler);
+  }
+
+  async getDeviceDiscoveryDashboard(
+    interfaceName?: string | null
+  ): Promise<DeviceDiscoveryDashboard> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DeviceDiscoveryDashboard>('get_device_discovery_dashboard', {
+        interfaceName: interfaceName ?? null,
+      });
+    }
+    const qs = interfaceName ? `?interfaceName=${encodeURIComponent(interfaceName)}` : '';
+    const res = await fetch(`/api/network/devices/dashboard${qs}`);
+    if (!res.ok) throw new Error(`Failed to fetch device discovery dashboard: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getDeviceDiscoveryInterfaces(): Promise<DeviceDiscoveryInterface[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DeviceDiscoveryInterface[]>('get_device_discovery_interfaces');
+    }
+    const res = await fetch('/api/network/devices/interfaces');
+    if (!res.ok) throw new Error(`Failed to fetch discovery interfaces: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getDeviceDiscoveryStatus(): Promise<DeviceDiscoveryStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DeviceDiscoveryStatus>('get_device_discovery_status');
+    }
+    const res = await fetch('/api/network/devices/status');
+    if (!res.ok) throw new Error(`Failed to fetch device discovery status: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getDeviceDiscoveryPermissions(): Promise<DeviceDiscoveryPermissions> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DeviceDiscoveryPermissions>('get_device_discovery_permissions');
+    }
+    const res = await fetch('/api/network/devices/permissions');
+    if (!res.ok) throw new Error(`Failed to fetch discovery permissions: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async startDeviceDiscovery(
+    interfaceName?: string | null,
+    method?: DiscoveryMethod | null,
+    tcpPorts?: number[] | null
+  ): Promise<DeviceDiscoveryDashboard> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DeviceDiscoveryDashboard>('start_device_discovery', {
+        interfaceName: interfaceName ?? null,
+        method: method ?? null,
+        tcpPorts: tcpPorts ?? null,
+      });
+    }
+    const res = await fetch('/api/network/devices/scan/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        interfaceName: interfaceName ?? null,
+        method: method ?? null,
+        tcpPorts: tcpPorts ?? null,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Device discovery failed: ${res.statusText}`);
+    return data;
+  }
+
+  async stopDeviceDiscovery(): Promise<DeviceDiscoveryStatus> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DeviceDiscoveryStatus>('stop_device_discovery');
+    }
+    const res = await fetch('/api/network/devices/scan/stop', { method: 'POST' });
+    if (!res.ok) throw new Error(`Failed to stop device discovery: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async refreshDiscoveredDevices(
+    interfaceName?: string | null
+  ): Promise<DeviceDiscoveryDashboard> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DeviceDiscoveryDashboard>('refresh_discovered_devices', {
+        interfaceName: interfaceName ?? null,
+      });
+    }
+    const res = await fetch('/api/network/devices/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ interfaceName: interfaceName ?? null }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Failed to refresh devices: ${res.statusText}`);
+    return data;
+  }
+
+  async getDiscoveredDevices(filter?: DeviceFilter | null): Promise<NetworkDevice[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkDevice[]>('get_discovered_devices', {
+        filter: filter ?? null,
+      });
+    }
+    const params = new URLSearchParams();
+    if (filter?.search) params.set('search', filter.search);
+    if (filter?.category) params.set('category', filter.category);
+    if (filter?.status) params.set('status', filter.status);
+    if (filter?.trustFilter) params.set('trustFilter', filter.trustFilter);
+    if (filter?.interfaceName) params.set('interfaceName', filter.interfaceName);
+    if (filter?.sortBy) params.set('sortBy', filter.sortBy);
+    if (filter?.sortOrder) params.set('sortOrder', filter.sortOrder);
+    const qs = params.toString();
+    const res = await fetch(`/api/network/devices/list${qs ? `?${qs}` : ''}`);
+    if (!res.ok) throw new Error(`Failed to fetch discovered devices: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getUnknownDevices(): Promise<NetworkDevice[]> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkDevice[]>('get_unknown_devices');
+    }
+    const res = await fetch('/api/network/devices/unknown');
+    if (!res.ok) throw new Error(`Failed to fetch unknown devices: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getDeviceDetails(deviceId: string): Promise<DeviceDetails | null> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DeviceDetails | null>('get_device_details', { deviceId });
+    }
+    const res = await fetch(`/api/network/devices/${encodeURIComponent(deviceId)}`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Failed to fetch device details: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async updateDiscoveredDevice(input: DeviceUpdateInput): Promise<NetworkDevice> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkDevice>('update_discovered_device', { input });
+    }
+    const res = await fetch(`/api/network/devices/${encodeURIComponent(input.deviceId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Failed to update device: ${res.statusText}`);
+    return data;
+  }
+
+  async probeSingleDevice(
+    deviceId: string,
+    includeTcpPorts = false,
+    tcpPorts?: number[] | null
+  ): Promise<NetworkDevice> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<NetworkDevice>('probe_single_device', {
+        deviceId,
+        includeTcpPorts,
+        tcpPorts: tcpPorts ?? null,
+      });
+    }
+    const res = await fetch(`/api/network/devices/${encodeURIComponent(deviceId)}/probe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ includeTcpPorts, tcpPorts: tcpPorts ?? null }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Failed to probe device: ${res.statusText}`);
+    return data;
+  }
+
+  async getDeviceDiscoveryHistory(
+    period?: string | null,
+    deviceId?: string | null
+  ): Promise<DeviceHistory> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DeviceHistory>('get_device_discovery_history', {
+        period: period ?? null,
+        deviceId: deviceId ?? null,
+      });
+    }
+    const params = new URLSearchParams();
+    if (period) params.set('period', period);
+    if (deviceId) params.set('deviceId', deviceId);
+    const qs = params.toString();
+    const res = await fetch(`/api/network/devices/history${qs ? `?${qs}` : ''}`);
+    if (!res.ok) throw new Error(`Failed to fetch device history: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getDeviceDiscoveryStatistics(): Promise<DeviceDiscoveryStatistics> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DeviceDiscoveryStatistics>('get_device_discovery_statistics');
+    }
+    const res = await fetch('/api/network/devices/statistics');
+    if (!res.ok) throw new Error(`Failed to fetch device statistics: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async getDeviceDiscoverySettings(): Promise<DeviceDiscoverySettings> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DeviceDiscoverySettings>('get_device_discovery_settings');
+    }
+    const res = await fetch('/api/network/devices/settings');
+    if (!res.ok) throw new Error(`Failed to fetch discovery settings: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async updateDeviceDiscoverySettings(
+    settings: DeviceDiscoverySettings
+  ): Promise<DeviceDiscoverySettings> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DeviceDiscoverySettings>('update_device_discovery_settings', {
+        settings,
+      });
+    }
+    const res = await fetch('/api/network/devices/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Failed to save discovery settings: ${res.statusText}`);
+    return data;
+  }
+
+  async setAutoDiscoveryConfig(
+    enabled: boolean,
+    intervalSecs?: number | null
+  ): Promise<DeviceDiscoverySettings> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DeviceDiscoverySettings>('set_auto_discovery_config', {
+        enabled,
+        intervalSecs: intervalSecs ?? null,
+      });
+    }
+    const res = await fetch('/api/network/devices/auto-discovery', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled, intervalSecs: intervalSecs ?? null }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Failed to configure auto discovery: ${res.statusText}`);
+    return data;
+  }
+
+  async clearDeviceDiscoveryHistory(): Promise<DeviceHistory> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DeviceHistory>('clear_device_discovery_history');
+    }
+    const res = await fetch('/api/network/devices/history', { method: 'DELETE' });
+    if (!res.ok) throw new Error(`Failed to clear device history: ${res.statusText}`);
+    return await res.json();
+  }
+
+  async importOuiVendorDatabase(filePath: string): Promise<OuiImportResult> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<OuiImportResult>('import_oui_vendor_database', { filePath });
+    }
+    const res = await fetch('/api/network/devices/oui-import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filePath }),
+    });
+    const data = await res.json();
+    if (!res.ok && !data?.error) throw new Error(`Failed to import OUI database: ${res.statusText}`);
+    return data;
+  }
+
+  async exportDiscoveredDevices(
+    format: 'csv' | 'json',
+    scope: DeviceExportScope = 'all',
+    selectedIds: string[] = [],
+    filePath?: string
+  ): Promise<DeviceExportResult> {
+    const cleanName =
+      (filePath && filePath.trim()) ||
+      `sysmon-devices-${scope}-${new Date().toISOString().replace(/[:.]/g, '-')}.${format}`;
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<DeviceExportResult>('export_discovered_devices', {
+        filePath: cleanName,
+        format,
+        scope,
+        selectedIds: selectedIds.length > 0 ? selectedIds : null,
+      });
+    }
+    if (filePath && (filePath.includes('/') || filePath.includes('\\'))) {
+      const res = await fetch('/api/network/devices/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filePath: cleanName, format, scope, selectedIds }),
+      });
+      return await res.json();
+    }
+    const params = new URLSearchParams({ format, scope });
+    if (selectedIds.length > 0) params.set('selectedIds', selectedIds.join(','));
+    const res = await fetch(`/api/network/devices/export?${params.toString()}`);
+    if (!res.ok) throw new Error(`Failed to export devices: ${res.statusText}`);
+    const count = Number(res.headers.get('X-Export-Count') || '0');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = cleanName.endsWith(`.${format}`) ? cleanName : `${cleanName}.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return {
+      success: true,
+      format,
+      scope,
+      path: a.download,
+      recordsExported: count,
+      bytesWritten: blob.size,
+      error: null,
+    };
+  }
+
+  async setDeviceDiscoveryInterface(interfaceName: string): Promise<string> {
+    if (this.isTauriAvailable()) {
+      return await invokeTauriCommand<string>('set_device_discovery_interface', { interfaceName });
+    }
+    const res = await fetch('/api/network/devices/interface', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ interfaceName }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Failed to set discovery interface: ${res.statusText}`);
+    return data?.interfaceName || interfaceName;
   }
 
   async pingTarget(target: string, port?: number): Promise<PingResult> {
