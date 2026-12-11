@@ -240,6 +240,7 @@ impl ConnectionMonitor {
             !q.is_empty()
         });
 
+        let initialized = self.initialized;
         let mut connections: Vec<NetworkConnection> = Vec::with_capacity(pending.len());
 
         for entry in pending {
@@ -248,12 +249,23 @@ impl ConnectionMonitor {
                 .copied()
                 .unwrap_or(0);
 
+            let prev_snapshot = self.tracked.get(&entry.key).map(|prev| {
+                (
+                    prev.first_seen_ms,
+                    prev.new_until_ms,
+                    prev.state.clone(),
+                    prev.pid,
+                    prev.instance_key.clone(),
+                )
+            });
+
             let (first_seen_ms, new_until_ms, status) =
-                if let Some(prev) = self.tracked.get(&entry.key) {
-                    if self.initialized {
-                        if prev.pid != entry.pid || prev.instance_key != entry.proc_info.instance_key
+                if let Some((prev_first_seen_ms, prev_new_until_ms, prev_state, prev_pid, prev_instance_key)) = prev_snapshot {
+                    if initialized {
+                        if prev_pid != entry.pid || prev_instance_key != entry.proc_info.instance_key
                         {
-                            new_events.push(self.make_event(
+                            new_events.push(Self::make_event(
+                                &mut self.event_seq,
                                 now_ms,
                                 "process_changed",
                                 &entry.key,
@@ -263,21 +275,22 @@ impl ConnectionMonitor {
                                 entry.local_port,
                                 &entry.remote_address,
                                 entry.remote_port,
-                                Some(prev.state.clone()),
+                                Some(prev_state),
                                 &entry.state,
                                 entry.pid,
                                 &entry.proc_info.name,
                                 entry.proc_info.executable_path.clone(),
                                 entry.interface_name.clone(),
-                                now_ms.saturating_sub(prev.first_seen_ms) / 1000,
+                                now_ms.saturating_sub(prev_first_seen_ms) / 1000,
                             ));
-                        } else if !entry.proto.starts_with("UDP") && prev.state != entry.state {
+                        } else if !entry.proto.starts_with("UDP") && prev_state != entry.state {
                             let ev_type = if entry.state == "ESTABLISHED" {
                                 "tcp_established"
                             } else {
                                 "tcp_state_changed"
                             };
-                            new_events.push(self.make_event(
+                            new_events.push(Self::make_event(
+                                &mut self.event_seq,
                                 now_ms,
                                 ev_type,
                                 &entry.key,
@@ -287,25 +300,25 @@ impl ConnectionMonitor {
                                 entry.local_port,
                                 &entry.remote_address,
                                 entry.remote_port,
-                                Some(prev.state.clone()),
+                                Some(prev_state),
                                 &entry.state,
                                 entry.pid,
                                 &entry.proc_info.name,
                                 entry.proc_info.executable_path.clone(),
                                 entry.interface_name.clone(),
-                                now_ms.saturating_sub(prev.first_seen_ms) / 1000,
+                                now_ms.saturating_sub(prev_first_seen_ms) / 1000,
                             ));
                         }
                     }
 
-                    let st = if now_ms <= prev.new_until_ms && self.initialized {
+                    let st = if now_ms <= prev_new_until_ms && initialized {
                         "new".to_string()
                     } else {
                         "current".to_string()
                     };
-                    (prev.first_seen_ms, prev.new_until_ms, st)
+                    (prev_first_seen_ms, prev_new_until_ms, st)
                 } else {
-                    if !self.initialized {
+                    if !initialized {
                         if !entry.is_listening
                             && !entry.is_loopback
                             && !is_wildcard_remote(&entry.remote_address)
@@ -329,7 +342,8 @@ impl ConnectionMonitor {
                             "tcp_state_changed"
                         };
 
-                        new_events.push(self.make_event(
+                        new_events.push(Self::make_event(
+                            &mut self.event_seq,
                             now_ms,
                             ev_type,
                             &entry.key,
@@ -507,7 +521,7 @@ impl ConnectionMonitor {
         }
 
         // Detect disappeared connections & terminated owning processes
-        if self.initialized {
+        if initialized {
             for (old_key, old_tracked) in &self.tracked {
                 if !next_tracked.contains_key(old_key) {
                     let mut closed_conn = old_tracked.connection.clone();
@@ -538,7 +552,8 @@ impl ConnectionMonitor {
                         self.known_remotes.insert(closed_conn.remote_address.clone());
                     }
 
-                    new_events.push(self.make_event(
+                    new_events.push(Self::make_event(
+                        &mut self.event_seq,
                         now_ms,
                         ev_type,
                         &closed_conn.id,
@@ -549,13 +564,7 @@ impl ConnectionMonitor {
                         &closed_conn.remote_address,
                         closed_conn.remote_port,
                         Some(old_tracked.state.clone()),
-                        if proc_terminated {
-                            "TERMINATED"
-                        } else if closed_conn.protocol.starts_with("UDP") {
-                            "CLOSED"
-                        } else {
-                            "CLOSED"
-                        },
+                        if proc_terminated { "TERMINATED" } else { "CLOSED" },
                         closed_conn.pid,
                         &closed_conn.process_name,
                         closed_conn.executable_path.clone(),
@@ -736,7 +745,7 @@ impl ConnectionMonitor {
 
     #[allow(clippy::too_many_arguments)]
     fn make_event(
-        &mut self,
+        event_seq: &mut u64,
         timestamp_ms: u64,
         event_type: &str,
         connection_id: &str,
@@ -754,9 +763,9 @@ impl ConnectionMonitor {
         interface_name: Option<String>,
         duration_seconds: u64,
     ) -> ConnectionEvent {
-        self.event_seq = self.event_seq.wrapping_add(1);
+        *event_seq = event_seq.wrapping_add(1);
         ConnectionEvent {
-            id: format!("ce-{}-{}", timestamp_ms, self.event_seq),
+            id: format!("ce-{}-{}", timestamp_ms, *event_seq),
             timestamp_ms,
             event_type: event_type.to_string(),
             connection_id: connection_id.to_string(),
@@ -908,5 +917,114 @@ fn compute_connection_statistics(
         top_remote_endpoints,
         state_distribution,
         timestamp: now_ms,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network::models::{
+        NetworkAttributionCapabilities, NetworkAttributionStatus, RawSocketEntry,
+    };
+
+    fn test_snapshot(sockets: Vec<RawSocketEntry>) -> PlatformSocketSnapshot {
+        PlatformSocketSnapshot {
+            sockets,
+            capabilities: NetworkAttributionCapabilities {
+                level: "connections_only".to_string(),
+                per_process_bytes_supported: false,
+                is_elevated: false,
+                platform_method: "test".to_string(),
+                limitation_reason: None,
+                unreadable_process_count: 0,
+            },
+            attribution_status: NetworkAttributionStatus {
+                state: "partially_supported".to_string(),
+                label: "Test".to_string(),
+                level: "connections_only".to_string(),
+                per_process_bytes_supported: false,
+                socket_ownership_supported: true,
+                is_elevated: false,
+                platform_method: "test".to_string(),
+                kernel_support: "test".to_string(),
+                limitation_reason: None,
+                remediation_hint: None,
+                unreadable_process_count: 0,
+            },
+        }
+    }
+
+    fn raw_sock(
+        protocol: &str,
+        local_port: u16,
+        remote_address: &str,
+        remote_port: Option<u16>,
+        state: &str,
+        pid: Option<u32>,
+        inode: Option<u64>,
+    ) -> RawSocketEntry {
+        RawSocketEntry {
+            protocol: protocol.to_string(),
+            local_address: "192.168.1.10".to_string(),
+            local_port,
+            remote_address: remote_address.to_string(),
+            remote_port,
+            state: state.to_string(),
+            pid,
+            uid: Some(1000),
+            inode,
+            is_loopback: false,
+            rx_bytes: None,
+            tx_bytes: None,
+            interface_index: None,
+            packets_rx: None,
+            packets_tx: None,
+        }
+    }
+
+    #[test]
+    fn test_connection_monitor_lifecycle_events_and_no_fabricated_bytes() {
+        let mut monitor = ConnectionMonitor::new();
+        let mut tracker = ProcessNetworkTracker::new();
+        let sys = System::new();
+        let ifaces: Vec<NetworkInterface> = Vec::new();
+
+        // Tick 1 (baseline): suppresses startup flood events and keeps unavailable bytes as None
+        let s1 = test_snapshot(vec![raw_sock(
+            "TCP",
+            51000,
+            "93.184.216.34",
+            Some(443),
+            "SYN_SENT",
+            Some(100),
+            Some(1001),
+        )]);
+        let (conns1, evts1, _) = monitor.update(&s1, &ifaces, &sys, &mut tracker, 1_000, 2_000);
+        assert!(evts1.is_empty());
+        assert_eq!(conns1.len(), 1);
+        assert_eq!(conns1[0].rx_bytes_total, None);
+        assert_eq!(conns1[0].tx_bytes_total, None);
+
+        // Tick 2: transition existing TCP socket -> ESTABLISHED, plus new listening TCP & new UDP endpoint
+        let s2 = test_snapshot(vec![
+            raw_sock("TCP", 51000, "93.184.216.34", Some(443), "ESTABLISHED", Some(100), Some(1001)),
+            raw_sock("TCP", 8080, "0.0.0.0", None, "LISTEN", Some(200), Some(1002)),
+            raw_sock("UDP", 5353, "*", None, "UNCONN", Some(300), Some(1003)),
+        ]);
+        let (_, evts2, _) = monitor.update(&s2, &ifaces, &sys, &mut tracker, 3_000, 2_000);
+        let types2: Vec<&str> = evts2.iter().map(|e| e.event_type.as_str()).collect();
+        assert!(types2.contains(&"tcp_established"));
+        assert!(types2.contains(&"listening_socket_opened"));
+        assert!(types2.contains(&"udp_endpoint_appeared"));
+
+        // Tick 3: inode 1001 hands off to PID 101 (process_changed), UDP 1003 disappears (process_terminated when sys has no PID 300)
+        let s3 = test_snapshot(vec![
+            raw_sock("TCP", 51000, "93.184.216.34", Some(443), "ESTABLISHED", Some(101), Some(1001)),
+            raw_sock("TCP", 8080, "0.0.0.0", None, "LISTEN", Some(200), Some(1002)),
+        ]);
+        let (_, evts3, _) = monitor.update(&s3, &ifaces, &sys, &mut tracker, 5_000, 2_000);
+        let types3: Vec<&str> = evts3.iter().map(|e| e.event_type.as_str()).collect();
+        assert!(types3.contains(&"process_changed"));
+        assert!(types3.contains(&"process_terminated"));
     }
 }

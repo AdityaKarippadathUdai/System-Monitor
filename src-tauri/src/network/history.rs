@@ -603,6 +603,15 @@ impl NetworkHistoryStore {
         }
     }
 
+    pub fn get_all_connection_events(&self, now_ms: u64) -> Vec<ConnectionEvent> {
+        let cutoff = period_to_cutoff("30d", now_ms);
+        self.connection_events
+            .iter()
+            .filter(|ev| ev.timestamp_ms >= cutoff)
+            .cloned()
+            .collect()
+    }
+
     pub fn related_events_for_connection(&self, conn_id: &str, pid: Option<u32>, remote_ip: &str, local_port: u16) -> Vec<ConnectionEvent> {
         let mut out: Vec<ConnectionEvent> = self
             .connection_events

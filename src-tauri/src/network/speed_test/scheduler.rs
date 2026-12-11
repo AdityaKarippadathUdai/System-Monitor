@@ -2,6 +2,31 @@ use super::models::LatencyMethod;
 use super::models::{NetworkMonitoringSettings, NetworkProbeTarget, ProbeTargetKind};
 use crate::models::NetworkInterface;
 
+pub fn select_gateway_for_probing(interfaces: &[NetworkInterface]) -> Option<String> {
+    let candidates = interfaces.iter().filter_map(|iface| {
+        if !iface.is_up || iface.r#type == "loopback" {
+            return None;
+        }
+        let gw = iface
+            .gateway
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let tier: u8 = if iface.r#type != "vpn" && iface.r#type != "virtual" && iface.ip4.is_some()
+        {
+            0
+        } else if iface.ip4.is_some() {
+            1
+        } else {
+            2
+        };
+        let total_bytes = iface.rx_bytes_total.saturating_add(iface.tx_bytes_total);
+        Some((tier, std::cmp::Reverse(total_bytes), iface.name.as_str(), gw))
+    });
+
+    candidates.min().map(|(_, _, _, gw)| gw.to_string())
+}
+
 pub fn build_probe_targets(
     interfaces: &[NetworkInterface],
     dns_servers: &[String],
@@ -11,13 +36,7 @@ pub fn build_probe_targets(
     let mut targets = Vec::new();
     let mut seen_hosts = std::collections::HashSet::new();
 
-    if let Some(gw) = interfaces
-        .iter()
-        .find(|i| i.is_up && i.interface_type != "loopback")
-        .and_then(|i| i.gateway.as_ref())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(gw) = select_gateway_for_probing(interfaces) {
         seen_hosts.insert(format!("gw:{}", gw));
         targets.push(NetworkProbeTarget {
             id: format!("target-gateway-{}", gw),

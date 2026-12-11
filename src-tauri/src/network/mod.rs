@@ -741,7 +741,8 @@ impl AdvancedNetworkMonitor {
     }
 
     pub fn get_all_connection_events(&self) -> Vec<ConnectionEvent> {
-        self.conn_monitor.query_history("30d", None, None, None, None, None).events
+        self.history
+            .get_all_connection_events(current_timestamp_ms())
     }
 }
 

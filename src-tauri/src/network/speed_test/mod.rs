@@ -190,6 +190,75 @@ mod tests {
         assert_ne!(st.state, super::models::NetworkStabilityState::Offline);
     }
 
+    #[test]
+    fn test_scheduler_gateway_selection_and_probe_targets() {
+        use super::models::NetworkMonitoringSettings;
+        use super::scheduler::{build_probe_targets, select_gateway_for_probing};
+        use crate::models::NetworkInterface;
+
+        let make_iface = |name: &str, r#type: &str, is_up: bool, ip4: Option<&str>, gw: Option<&str>, bytes: u64| {
+            NetworkInterface {
+                name: name.to_string(),
+                display_name: name.to_string(),
+                r#type: r#type.to_string(),
+                ip4: ip4.map(ToString::to_string),
+                ip6: None,
+                mac: None,
+                is_up,
+                speed_mbps: Some(1000),
+                mtu: Some(1500),
+                rx_bytes_total: bytes,
+                tx_bytes_total: 0,
+                rx_speed_bytes_sec: 0,
+                tx_speed_bytes_sec: 0,
+                rx_packets: None,
+                tx_packets: None,
+                rx_errors: None,
+                tx_errors: None,
+                rx_dropped: None,
+                tx_dropped: None,
+                packet_loss_percent: None,
+                subnet_mask: None,
+                ip6_prefix: None,
+                gateway: gw.map(ToString::to_string),
+                dns_servers: Vec::new(),
+            }
+        };
+
+        // Empty interface slice must not fail or produce a gateway target
+        assert_eq!(select_gateway_for_probing(&[]), None);
+        let empty_targets = build_probe_targets(
+            &[],
+            &["1.1.1.1".to_string()],
+            Some("speed.cloudflare.com"),
+            &NetworkMonitoringSettings::default(),
+        );
+        assert!(empty_targets.iter().all(|t| t.kind != ProbeTargetKind::Gateway));
+        assert!(empty_targets.iter().any(|t| t.kind == ProbeTargetKind::TestServer && t.host == "speed.cloudflare.com"));
+
+        // Loopback & disconnected interfaces must be excluded even if a gateway field is present;
+        // physical uplink with gateway must be preferred over VPN/virtual adapters.
+        let ifaces = vec![
+            make_iface("lo", "loopback", true, Some("127.0.0.1"), Some("127.0.0.1"), 9_999_999),
+            make_iface("eth1", "ethernet", false, Some("10.0.0.5"), Some("10.0.0.1"), 5_000_000),
+            make_iface("wg0", "vpn", true, Some("10.64.0.2"), Some("10.64.0.1"), 2_000_000),
+            make_iface("virbr0", "virtual", true, Some("192.168.122.1"), None, 1_500_000),
+            make_iface("wlan0", "wifi", true, Some("192.168.1.25"), Some("192.168.1.1"), 100_000),
+        ];
+        assert_eq!(select_gateway_for_probing(&ifaces).as_deref(), Some("192.168.1.1"));
+
+        let targets = build_probe_targets(
+            &ifaces,
+            &["127.0.0.53".to_string(), "8.8.8.8".to_string()],
+            Some("speed.cloudflare.com"),
+            &NetworkMonitoringSettings::default(),
+        );
+        assert!(targets.iter().any(|t| t.kind == ProbeTargetKind::Gateway && t.host == "192.168.1.1"));
+        assert!(targets.iter().any(|t| t.kind == ProbeTargetKind::DnsServer && t.host == "8.8.8.8"));
+        assert!(!targets.iter().any(|t| t.host == "127.0.0.53"));
+        assert!(targets.iter().any(|t| t.kind == ProbeTargetKind::TestServer && t.host == "speed.cloudflare.com"));
+    }
+
     #[tokio::test]
     async fn test_mock_http_speed_test_and_cancellation() {
         let (port, stop) = spawn_mock_http_server();
