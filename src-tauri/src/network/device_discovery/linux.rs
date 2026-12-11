@@ -327,9 +327,9 @@ pub fn parse_ip_neigh_output(content: &str) -> Vec<NeighborEntry> {
 
 pub fn read_linux_neighbors() -> Vec<NeighborEntry> {
     #[cfg(target_os = "linux")]
-    let mut entries = read_linux_netlink_neighbors();
+    let mut entries: Vec<NeighborEntry> = read_linux_netlink_neighbors();
     #[cfg(not(target_os = "linux"))]
-    let mut entries = Vec::new();
+    let mut entries: Vec<NeighborEntry> = Vec::new();
     if let Ok(proc_arp) = fs::read_to_string("/proc/net/arp") {
         for item in parse_proc_net_arp(&proc_arp) {
             if !entries.iter().any(|e| {

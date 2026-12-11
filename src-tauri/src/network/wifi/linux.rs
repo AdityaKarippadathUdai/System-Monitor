@@ -3,6 +3,7 @@ use super::channels::{channel_to_frequency_mhz, frequency_to_band, frequency_to_
 use super::models::WifiInterface;
 use super::models::{WifiBand, WifiNetwork, WifiSecurity, WifiStandard};
 use super::oui::{normalize_bssid, resolve_vendor_from_bssid};
+#[cfg(target_os = "linux")]
 use super::permissions::PlatformCapabilityProbe;
 use super::security::classify_security_label;
 use super::signal::classify_signal;

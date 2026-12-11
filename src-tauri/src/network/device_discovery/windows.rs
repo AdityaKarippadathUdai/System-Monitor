@@ -9,20 +9,34 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[cfg(target_os = "windows")]
 pub fn read_windows_neighbors() -> Vec<NeighborEntry> {
-    use windows::Win32::Foundation::NO_ERROR;
     use windows::Win32::NetworkManagement::IpHelper::{
         FreeMibTable, GetIfEntry2, GetIpNetTable2, MIB_IF_ROW2, MIB_IPNET_TABLE2,
     };
     use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC};
+
+    struct MibTableGuard(*mut MIB_IPNET_TABLE2);
+    impl Drop for MibTableGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    FreeMibTable(self.0 as *const core::ffi::c_void);
+                }
+            }
+        }
+    }
 
     let mut out = Vec::new();
     let mut iface_cache: HashMap<u32, String> = HashMap::new();
 
     unsafe {
         let mut table_ptr: *mut MIB_IPNET_TABLE2 = std::ptr::null_mut();
-        if GetIpNetTable2(AF_UNSPEC, &mut table_ptr) != NO_ERROR || table_ptr.is_null() {
+        if GetIpNetTable2(AF_UNSPEC, &mut table_ptr).is_err() || table_ptr.is_null() {
+            if !table_ptr.is_null() {
+                FreeMibTable(table_ptr as *const core::ffi::c_void);
+            }
             return out;
         }
+        let _table_guard = MibTableGuard(table_ptr);
 
         let count = (*table_ptr).NumEntries as usize;
         let rows = std::slice::from_raw_parts((*table_ptr).Table.as_ptr(), count);
@@ -57,7 +71,7 @@ pub fn read_windows_neighbors() -> Vec<NeighborEntry> {
             } else {
                 let mut if_row: MIB_IF_ROW2 = std::mem::zeroed();
                 if_row.InterfaceLuid = row.InterfaceLuid;
-                if GetIfEntry2(&mut if_row) == NO_ERROR {
+                if GetIfEntry2(&mut if_row).is_ok() {
                     let end = if_row
                         .Alias
                         .iter()
@@ -101,8 +115,6 @@ pub fn read_windows_neighbors() -> Vec<NeighborEntry> {
                 source: "Windows IP Helper (GetIpNetTable2)".to_string(),
             });
         }
-
-        FreeMibTable(table_ptr as *const core::ffi::c_void);
     }
 
     out

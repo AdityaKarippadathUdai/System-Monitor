@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 
 const MAX_CACHE_ENTRIES: usize = 512;
 const MAX_ICON_BYTES: usize = 262_144;

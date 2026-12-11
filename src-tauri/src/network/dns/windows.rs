@@ -94,7 +94,7 @@ fn inspect_windows_registry_dns(discovery: &mut WindowsDnsDiscovery, sources: &m
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
         RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
-        KEY_READ, REG_SZ,
+        KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
     };
 
     fn to_wide(s: &str) -> Vec<u16> {
@@ -107,7 +107,7 @@ fn inspect_windows_registry_dns(discovery: &mut WindowsDnsDiscovery, sources: &m
 
     fn read_reg_sz(hkey: HKEY, name: &str) -> Option<String> {
         let wname = to_wide(name);
-        let mut typ = 0u32;
+        let mut typ = REG_VALUE_TYPE::default();
         let mut size = 0u32;
         let rc = unsafe {
             RegQueryValueExW(
@@ -119,7 +119,7 @@ fn inspect_windows_registry_dns(discovery: &mut WindowsDnsDiscovery, sources: &m
                 Some(&mut size),
             )
         };
-        if rc.is_err() || size < 2 || size > 4096 || typ != REG_SZ.0 {
+        if rc.is_err() || size < 2 || size > 4096 || (typ != REG_SZ && typ != REG_EXPAND_SZ) {
             return None;
         }
         let mut buf = vec![0u16; (size as usize) / 2 + 1];
@@ -133,10 +133,14 @@ fn inspect_windows_registry_dns(discovery: &mut WindowsDnsDiscovery, sources: &m
                 Some(&mut size),
             )
         };
-        if rc2.is_err() {
+        if rc2.is_err() || size < 2 || (typ != REG_SZ && typ != REG_EXPAND_SZ) {
             return None;
         }
-        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let actual_len = (size as usize / 2).min(buf.len());
+        let end = buf[..actual_len]
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(actual_len);
         let val = String::from_utf16_lossy(&buf[..end]).trim().to_string();
         if val.is_empty() {
             None

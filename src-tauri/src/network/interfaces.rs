@@ -634,7 +634,7 @@ fn collect_windows_ifaces() -> HashMap<String, OsInterfaceMeta> {
 
             let mut row: MIB_IF_ROW2 = std::mem::zeroed();
             row.InterfaceLuid = adapter.Luid;
-            if GetIfEntry2(&mut row) == NO_ERROR {
+            if GetIfEntry2(&mut row).is_ok() {
                 rx_packets = Some(row.InUcastPkts.saturating_add(row.InNUcastPkts));
                 tx_packets = Some(row.OutUcastPkts.saturating_add(row.OutNUcastPkts));
                 rx_errors = Some(row.InErrors);

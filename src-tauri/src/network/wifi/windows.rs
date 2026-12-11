@@ -1,7 +1,7 @@
 #[cfg(target_os = "windows")]
 use super::channels::{frequency_to_band, frequency_to_channel};
 #[cfg(target_os = "windows")]
-use super::models::{WifiBand, WifiInterface, WifiNetwork};
+use super::models::{WifiInterface, WifiNetwork};
 #[cfg(any(target_os = "windows", test))]
 use super::models::{WifiSecurity, WifiStandard};
 #[cfg(target_os = "windows")]
@@ -125,7 +125,7 @@ pub fn parse_ie_channel_width(ies: &[u8]) -> Option<u16> {
 #[cfg(target_os = "windows")]
 mod native {
     use super::*;
-    use std::ffi::{c_void, CStr, OsStr};
+    use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
 
@@ -769,13 +769,13 @@ mod native {
                 let ssid = ssid_opt.clone().unwrap_or_else(|| "Hidden Network".to_string());
                 let bssid = fmt_bssid(&entry.dot11_bssid);
 
-                let freq_mhz = if entry.ul_ch_center_frequency > 0 {
+                let frequency_mhz = if entry.ul_ch_center_frequency > 0 {
                     Some(entry.ul_ch_center_frequency / 1000)
                 } else {
                     None
                 };
-                let band = frequency_to_band(freq_mhz);
-                let channel = frequency_to_channel(freq_mhz);
+                let band = frequency_to_band(frequency_mhz);
+                let channel = frequency_to_channel(frequency_mhz);
                 let rssi_dbm = Some(entry.l_rssi);
                 let signal_percent = Some((entry.u_link_quality as u8).min(100));
                 let quality = classify_signal(rssi_dbm, signal_percent);
@@ -811,7 +811,7 @@ mod native {
                 let vendor_res = resolve_vendor_from_bssid(bssid.as_deref());
                 let id = bssid
                     .clone()
-                    .unwrap_or_else(|| format!("{}:{}:{}", iface_name, ssid, freq_mhz.unwrap_or(0)));
+                    .unwrap_or_else(|| format!("{}:{}:{}", iface_name, ssid, frequency_mhz.unwrap_or(0)));
 
                 nets.push(WifiNetwork {
                     id,
