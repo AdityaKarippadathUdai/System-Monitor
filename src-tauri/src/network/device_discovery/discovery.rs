@@ -990,7 +990,10 @@ mod tests {
         );
         assert_eq!(first.newly_discovered.len(), 1);
         assert_eq!(first.updated_devices.len(), 0);
-        assert_eq!(first.newly_discovered[0].availability.latency_ms, Some(1.5));
+        assert_eq!(first.newly_discovered[0].availability.last_response_ms, Some(1.5));
+        assert_eq!(first.newly_discovered[0].availability.min_response_ms, Some(1.5));
+        assert_eq!(first.newly_discovered[0].availability.avg_response_ms, Some(1.5));
+        assert_eq!(first.newly_discovered[0].availability.max_response_ms, Some(1.5));
         assert_eq!(
             first.newly_discovered[0].network.subnet.as_deref(),
             Some("192.168.1.0/24")
@@ -1021,7 +1024,10 @@ mod tests {
         );
         assert_eq!(second.newly_discovered.len(), 0);
         assert_eq!(second.updated_devices.len(), 1);
-        assert_eq!(second.updated_devices[0].availability.latency_ms, Some(2.5));
+        assert_eq!(second.updated_devices[0].availability.last_response_ms, Some(2.5));
+        assert_eq!(second.updated_devices[0].availability.min_response_ms, Some(1.5));
+        assert_eq!(second.updated_devices[0].availability.avg_response_ms, Some(2.0));
+        assert_eq!(second.updated_devices[0].availability.max_response_ms, Some(2.5));
         assert!(!second.updated_devices[0].is_new);
     }
 }

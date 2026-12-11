@@ -548,10 +548,27 @@ BSS aa:bb:cc:11:22:33(on wlan0)
         assert_eq!(sec_open, WifiSecurity::Open);
         assert_eq!(lbl_open, "Open");
 
+        let (sec_wpa2, auth_wpa2, lbl_wpa2) = super::windows::map_windows_auth_cipher(7, 4, true, false);
+        assert_eq!(sec_wpa2, WifiSecurity::Wpa2);
+        assert_eq!(auth_wpa2.as_deref(), Some("PSK"));
+        assert_eq!(lbl_wpa2, "WPA2-PSK");
+
         let (sec_sae, auth_sae, lbl_sae) = super::windows::map_windows_auth_cipher(9, 4, true, false);
-        assert_eq!(sec_sae, WifiSecurity::Wpa3Personal);
+        assert_eq!(sec_sae, WifiSecurity::Wpa3);
         assert_eq!(auth_sae.as_deref(), Some("SAE"));
         assert_eq!(lbl_sae, "WPA3-SAE");
+        assert_eq!(classify_security_label("WPA3-SAE"), WifiSecurity::Wpa3);
+
+        let (sec_ent, auth_ent, lbl_ent) = super::windows::map_windows_auth_cipher(11, 4, true, false);
+        assert_eq!(sec_ent, WifiSecurity::Enterprise);
+        assert_eq!(auth_ent.as_deref(), Some("802.1X / EAP"));
+        assert_eq!(lbl_ent, "WPA3-Enterprise");
+        assert_eq!(classify_security_label("WPA3-Enterprise"), WifiSecurity::Enterprise);
+
+        let (sec_unk, auth_unk, lbl_unk) = super::windows::map_windows_auth_cipher(99, 4, true, false);
+        assert_eq!(sec_unk, WifiSecurity::Unknown);
+        assert_eq!(auth_unk, None);
+        assert_eq!(lbl_unk, "Unknown");
 
         // HT Operation IE (id=61, len=2, sec_offset=1 -> 40 MHz) + VHT Operation IE (id=192, len=1, width=1 -> 80 MHz)
         let ies = [61u8, 2, 36, 1, 192, 1, 1];
