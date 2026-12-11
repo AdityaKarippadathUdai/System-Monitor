@@ -128,7 +128,7 @@ impl OuiVendorDatabase {
             return ("Unknown vendor".to_string(), None, false);
         };
         let randomized = is_locally_administered_mac(&norm);
-        let prefix = norm[0..8].to_string();
+        let prefix = extract_oui_prefix(&norm).unwrap_or_else(|| norm[0..8].to_string());
         if let Some(vendor) = self.entries.get(&prefix) {
             return (vendor.clone(), Some(prefix), randomized);
         }
@@ -413,5 +413,9 @@ mod tests {
         assert_eq!(unk, "Unknown vendor");
         assert_eq!(prefix_u.as_deref(), Some("00:FE:ED"));
         assert!(!rand_u);
+        assert_eq!(
+            extract_oui_prefix("b8-27-eb-aa-bb-cc").as_deref(),
+            Some("B8:27:EB")
+        );
     }
 }

@@ -218,6 +218,7 @@ pub fn read_linux_netlink_neighbors() -> Vec<NeighborEntry> {
                                 interface_name: iface_name,
                                 state: state_label.to_string(),
                                 is_reachable_state: reachable,
+                                rtt_ms: None,
                                 source: "Linux Netlink".to_string(),
                             });
                         }
@@ -267,6 +268,7 @@ pub fn parse_proc_net_arp(content: &str) -> Vec<NeighborEntry> {
                 "INCOMPLETE".to_string()
             },
             is_reachable_state: is_complete,
+            rtt_ms: None,
             source: "/proc/net/arp".to_string(),
         });
     }
@@ -316,6 +318,7 @@ pub fn parse_ip_neigh_output(content: &str) -> Vec<NeighborEntry> {
             interface_name: iface,
             state,
             is_reachable_state: reachable,
+            rtt_ms: None,
             source: "ip neigh".to_string(),
         });
     }
@@ -323,11 +326,10 @@ pub fn parse_ip_neigh_output(content: &str) -> Vec<NeighborEntry> {
 }
 
 pub fn read_linux_neighbors() -> Vec<NeighborEntry> {
-    let mut entries = Vec::new();
     #[cfg(target_os = "linux")]
-    {
-        entries = read_linux_netlink_neighbors();
-    }
+    let mut entries = read_linux_netlink_neighbors();
+    #[cfg(not(target_os = "linux"))]
+    let mut entries = Vec::new();
     if let Ok(proc_arp) = fs::read_to_string("/proc/net/arp") {
         for item in parse_proc_net_arp(&proc_arp) {
             if !entries.iter().any(|e| {

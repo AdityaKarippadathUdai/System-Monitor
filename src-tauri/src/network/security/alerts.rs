@@ -1,6 +1,6 @@
 use super::models::{
-    SecurityAlert, SecurityAlertFilter, SecurityAlertStatus, SecurityCategory, SecurityEvidence,
-    SecurityInvestigationNote, SecuritySeverity, SecurityStatusTransition,
+    SecurityAlert, SecurityAlertFilter, SecurityAlertStatus, SecurityEvidence,
+    SecurityInvestigationNote, SecurityStatusTransition,
 };
 use super::port_monitor::SecurityFindingCandidate;
 
@@ -298,29 +298,6 @@ pub fn parse_alert_status(raw: &str) -> Result<SecurityAlertStatus, String> {
         "resolved" => Ok(SecurityAlertStatus::Resolved),
         "ignored" => Ok(SecurityAlertStatus::Ignored),
         other => Err(format!("Unsupported alert status '{}'.", other)),
-    }
-}
-
-pub fn parse_severity(raw: &str) -> Result<SecuritySeverity, String> {
-    match raw.trim().to_lowercase().as_str() {
-        "informational" | "info" => Ok(SecuritySeverity::Informational),
-        "low" => Ok(SecuritySeverity::Low),
-        "medium" => Ok(SecuritySeverity::Medium),
-        "high" => Ok(SecuritySeverity::High),
-        "critical" => Ok(SecuritySeverity::Critical),
-        other => Err(format!("Unsupported severity '{}'.", other)),
-    }
-}
-
-pub fn parse_category(raw: &str) -> Result<SecurityCategory, String> {
-    match raw.trim().to_lowercase().as_str() {
-        "connection" => Ok(SecurityCategory::Connection),
-        "port_service" => Ok(SecurityCategory::PortService),
-        "dns" => Ok(SecurityCategory::Dns),
-        "traffic_anomaly" => Ok(SecurityCategory::TrafficAnomaly),
-        "endpoint" => Ok(SecurityCategory::Endpoint),
-        "monitoring" => Ok(SecurityCategory::Monitoring),
-        other => Err(format!("Unsupported security category '{}'.", other)),
     }
 }
 

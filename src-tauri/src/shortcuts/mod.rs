@@ -15,6 +15,7 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
+    #[cfg(target_os = "windows")]
     fn from_id(id: i32) -> Option<Self> {
         match id {
             1 => Some(Self::ToggleDashboard),

@@ -23,7 +23,6 @@ pub enum DnsParseError {
     CompressionLoop,
     NameTooLong,
     TruncatedSection,
-    NotDnsTraffic,
 }
 
 #[derive(Debug, Clone)]

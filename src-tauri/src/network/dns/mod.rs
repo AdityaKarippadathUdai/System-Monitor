@@ -8,6 +8,7 @@ pub mod monitor;
 pub mod parser;
 pub mod performance;
 pub mod servers;
+#[cfg(target_os = "windows")]
 pub mod windows;
 
 pub use monitor::DnsMonitorManager;

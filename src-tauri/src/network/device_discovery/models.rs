@@ -540,19 +540,8 @@ pub struct NeighborEntry {
     pub interface_name: Option<String>,
     pub state: String,
     pub is_reachable_state: bool,
-    pub source: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct DeviceProbeResponse {
-    pub ipv4_address: Option<String>,
-    pub ipv6_address: Option<String>,
-    pub mac_address: Option<String>,
-    pub interface_name: String,
     pub rtt_ms: Option<f32>,
-    pub reachable: bool,
     pub source: String,
-    pub services: Vec<DeviceService>,
 }
 
 #[derive(Debug, Clone)]

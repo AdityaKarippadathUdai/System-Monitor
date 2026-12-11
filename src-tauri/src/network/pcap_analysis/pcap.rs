@@ -120,7 +120,7 @@ pub fn parse_classic_pcap<R: Read, F: FnMut(usize, u64)>(
 
         let cap_usize = incl_len as usize;
         let mut payload = vec![0u8; cap_usize];
-        let mut rec_truncated = cap_usize < (orig_len as usize);
+        let rec_truncated = cap_usize < (orig_len as usize);
         match read_up_to(reader, &mut payload) {
             Ok(n) if n == cap_usize => {}
             Ok(n) => {

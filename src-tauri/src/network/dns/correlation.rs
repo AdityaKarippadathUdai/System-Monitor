@@ -23,7 +23,6 @@ pub struct PendingKey {
 pub struct PendingEntry {
     pub record_id: u64,
     pub sent_monotonic: Instant,
-    pub query_message: DnsMessageSummary,
     pub domain: String,
     pub query_type: String,
 }
@@ -199,7 +198,6 @@ impl DnsCorrelator {
             PendingEntry {
                 record_id: id,
                 sent_monotonic: mono_now,
-                query_message: wire.message.clone(),
                 domain,
                 query_type,
             },
@@ -436,10 +434,6 @@ impl DnsCorrelator {
 
     pub fn len(&self) -> usize {
         self.records.len()
-    }
-
-    pub fn pending_count(&self) -> usize {
-        self.pending.len()
     }
 }
 

@@ -399,6 +399,19 @@ pub fn discover_capture_devices() -> Vec<DiscoveredCaptureDevice> {
     PcapApi::load().map(|api| api.list_devices()).unwrap_or_default()
 }
 
+fn find_preferred_device<'a, F>(
+    discovered: &'a [DiscoveredCaptureDevice],
+    pred: F,
+) -> Option<&'a DiscoveredCaptureDevice>
+where
+    F: Fn(&DiscoveredCaptureDevice) -> bool,
+{
+    discovered
+        .iter()
+        .find(|d| d.is_up && pred(d))
+        .or_else(|| discovered.iter().find(|d| pred(d)))
+}
+
 pub fn resolve_backend_device_name(
     iface: &NetworkInterface,
     discovered: &[DiscoveredCaptureDevice],
@@ -407,25 +420,25 @@ pub fn resolve_backend_device_name(
         return Some(iface.name.clone());
     }
 
-    if let Some(exact) = discovered.iter().find(|d| d.device_name == iface.name) {
+    if let Some(exact) = find_preferred_device(discovered, |d| d.device_name == iface.name) {
         return Some(exact.device_name.clone());
     }
 
     // Match by IPv4 or IPv6 address (crucial on Windows Npcap \Device\NPF_{GUID})
     if let Some(ip4) = iface.ip4.as_deref() {
-        if let Some(by_ip4) = discovered.iter().find(|d| d.addresses.iter().any(|a| a == ip4)) {
+        if let Some(by_ip4) = find_preferred_device(discovered, |d| d.addresses.iter().any(|a| a == ip4)) {
             return Some(by_ip4.device_name.clone());
         }
     }
     if let Some(ip6) = iface.ip6.as_deref() {
-        if let Some(by_ip6) = discovered.iter().find(|d| d.addresses.iter().any(|a| a == ip6)) {
+        if let Some(by_ip6) = find_preferred_device(discovered, |d| d.addresses.iter().any(|a| a == ip6)) {
             return Some(by_ip6.device_name.clone());
         }
     }
 
     // Match loopback
     if iface.r#type == "loopback" {
-        if let Some(lo) = discovered.iter().find(|d| d.is_loopback) {
+        if let Some(lo) = find_preferred_device(discovered, |d| d.is_loopback) {
             return Some(lo.device_name.clone());
         }
     }
@@ -433,7 +446,7 @@ pub fn resolve_backend_device_name(
     // Match displayName / description substring
     let disp_lower = iface.display_name.to_ascii_lowercase();
     if !disp_lower.is_empty() {
-        if let Some(by_desc) = discovered.iter().find(|d| {
+        if let Some(by_desc) = find_preferred_device(discovered, |d| {
             d.description
                 .as_deref()
                 .map(|desc| {

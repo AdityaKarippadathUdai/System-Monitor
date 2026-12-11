@@ -220,14 +220,6 @@ impl EndpointHistoryTracker {
                     .to_string(),
         })
     }
-
-    pub fn endpoints_with_active_alerts(&self, alerts: &[SecurityAlert]) -> HashSet<String> {
-        alerts
-            .iter()
-            .filter(|a| a.status.is_active())
-            .filter_map(|a| a.primary_evidence.remote_address.clone())
-            .collect()
-    }
 }
 
 pub fn classify_ip_range(raw: &str) -> IpAddressRange {

@@ -1,9 +1,9 @@
 use super::models::{DeviceService, TcpPortState};
 use super::neighbor_table::is_authorized_local_ipv4;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub fn validate_authorized_local_target(ip_str: &str) -> Result<IpAddr, String> {
     let ip: IpAddr = ip_str
@@ -53,7 +53,6 @@ pub async fn probe_tcp_ports(
             break;
         }
         let sa = SocketAddr::new(ip, port);
-        let _start = Instant::now();
         let state = match tokio::time::timeout(timeout, tokio::net::TcpStream::connect(sa)).await {
             Ok(Ok(_stream)) => TcpPortState::Open,
             Ok(Err(e)) => {
@@ -99,10 +98,6 @@ pub fn common_port_hint(port: u16) -> Option<&'static str> {
         9100 => Some("Common port 9100 (Raw Printer)"),
         _ => None,
     }
-}
-
-pub fn is_valid_ipv4_string(raw: &str) -> bool {
-    raw.parse::<Ipv4Addr>().is_ok()
 }
 
 #[cfg(test)]

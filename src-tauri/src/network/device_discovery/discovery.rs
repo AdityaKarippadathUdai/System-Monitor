@@ -33,7 +33,7 @@ pub struct DiscoveryScanResult {
 }
 
 #[derive(Clone)]
-struct RawObservedHost {
+pub(super) struct RawObservedHost {
     ipv4: Option<String>,
     ipv6: Option<String>,
     mac: Option<String>,
@@ -108,7 +108,7 @@ pub fn build_local_network_info(
     })
 }
 
-pub async fn execute_discovery_scan<F>(
+pub(super) async fn execute_discovery_scan<F>(
     raw_interfaces: &[NetworkInterface],
     target_iface_name: Option<String>,
     method: DiscoveryMethod,
@@ -294,7 +294,7 @@ where
             is_local_host: selected_iface.ip4.as_deref() == Some(n.ip_address.as_str()),
             sources: vec![n.source.clone()],
             reachable: n.is_reachable_state,
-            rtt_ms: None,
+            rtt_ms: n.rtt_ms,
             services: vec![],
         });
 
@@ -306,6 +306,9 @@ where
         }
         if n.is_reachable_state {
             entry.reachable = true;
+        }
+        if entry.rtt_ms.is_none() && n.rtt_ms.is_some() {
+            entry.rtt_ms = n.rtt_ms;
         }
     }
 
@@ -454,7 +457,7 @@ where
     Ok((observed, total_probed, cancelled, duration_ms))
 }
 
-pub fn reconcile_discovery_results(
+pub(super) fn reconcile_discovery_results(
     store: &mut DeviceHistoryStore,
     oui_db: &OuiVendorDatabase,
     raw_hosts: Vec<RawObservedHost>,
@@ -951,4 +954,74 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconciles_raw_observed_hosts_into_devices_and_updates_rtt() {
+        let mut store = DeviceHistoryStore::with_paths(None, None);
+        let oui_db = OuiVendorDatabase::with_builtin(None);
+
+        let initial_hosts = vec![RawObservedHost {
+            ipv4: Some("192.168.1.50".to_string()),
+            ipv6: None,
+            mac: Some("B8:27:EB:11:22:33".to_string()),
+            interface_name: "eth0".to_string(),
+            subnet: Some("192.168.1.0/24".to_string()),
+            is_gateway: false,
+            is_local_host: false,
+            sources: vec!["ARP Probe".to_string()],
+            reachable: true,
+            rtt_ms: Some(1.5),
+            services: vec![],
+        }];
+
+        let first = reconcile_discovery_results(
+            &mut store,
+            &oui_db,
+            initial_hosts,
+            "eth0",
+            42,
+            false,
+            1,
+        );
+        assert_eq!(first.newly_discovered.len(), 1);
+        assert_eq!(first.updated_devices.len(), 0);
+        assert_eq!(first.newly_discovered[0].availability.latency_ms, Some(1.5));
+        assert_eq!(
+            first.newly_discovered[0].network.subnet.as_deref(),
+            Some("192.168.1.0/24")
+        );
+
+        let follow_up = vec![RawObservedHost {
+            ipv4: Some("192.168.1.50".to_string()),
+            ipv6: None,
+            mac: Some("B8:27:EB:11:22:33".to_string()),
+            interface_name: "eth0".to_string(),
+            subnet: Some("192.168.1.0/24".to_string()),
+            is_gateway: false,
+            is_local_host: false,
+            sources: vec!["ICMP Probe".to_string()],
+            reachable: true,
+            rtt_ms: Some(2.5),
+            services: vec![],
+        }];
+
+        let second = reconcile_discovery_results(
+            &mut store,
+            &oui_db,
+            follow_up,
+            "eth0",
+            18,
+            false,
+            1,
+        );
+        assert_eq!(second.newly_discovered.len(), 0);
+        assert_eq!(second.updated_devices.len(), 1);
+        assert_eq!(second.updated_devices[0].availability.latency_ms, Some(2.5));
+        assert!(!second.updated_devices[0].is_new);
+    }
 }

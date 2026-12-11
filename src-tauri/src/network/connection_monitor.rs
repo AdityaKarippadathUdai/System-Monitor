@@ -30,7 +30,6 @@ struct PrevSocketCounters {
 struct TrackedConnection {
     first_seen_ms: u64,
     new_until_ms: u64,
-    last_seen_ms: u64,
     state: String,
     pid: Option<u32>,
     instance_key: String,
@@ -510,7 +509,6 @@ impl ConnectionMonitor {
                 TrackedConnection {
                     first_seen_ms,
                     new_until_ms,
-                    last_seen_ms: now_ms,
                     state: entry.state,
                     pid: entry.pid,
                     instance_key: entry.proc_info.instance_key,

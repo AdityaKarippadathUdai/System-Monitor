@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -415,6 +414,3 @@ pub struct WifiSecurityGuideItem {
     pub severity: String,
     pub explanation: String,
 }
-
-#[allow(dead_code)]
-pub type WifiSignalMap = HashMap<String, Vec<WifiHistorySignalSample>>;

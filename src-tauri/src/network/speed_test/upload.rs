@@ -13,7 +13,6 @@ use tokio::net::TcpStream;
 #[derive(Debug, Clone)]
 pub struct UploadTransferOutcome {
     pub bytes_uploaded: u64,
-    pub duration_secs: f64,
     pub mbps: Option<f64>,
     pub loaded_latency_ms: Option<f64>,
     pub cancelled: bool,
@@ -174,7 +173,6 @@ where
 
     Ok(UploadTransferOutcome {
         bytes_uploaded,
-        duration_secs: (elapsed * 100.0).round() / 100.0,
         mbps,
         loaded_latency_ms: average_opt(&loaded_samples),
         cancelled,
@@ -255,7 +253,6 @@ where
             let _ = child.kill().await;
             return Ok(UploadTransferOutcome {
                 bytes_uploaded: 0,
-                duration_secs: (start.elapsed().as_secs_f64() * 100.0).round() / 100.0,
                 mbps: None,
                 loaded_latency_ms: average_opt(&loaded_samples),
                 cancelled: true,
@@ -278,7 +275,6 @@ where
             let mbps = compute_mbps(bytes, elapsed);
             return Ok(UploadTransferOutcome {
                 bytes_uploaded: bytes,
-                duration_secs: (elapsed * 100.0).round() / 100.0,
                 mbps,
                 loaded_latency_ms: average_opt(&loaded_samples),
                 cancelled: false,

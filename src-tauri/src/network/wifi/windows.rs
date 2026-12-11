@@ -2,11 +2,13 @@
 use super::channels::{frequency_to_band, frequency_to_channel};
 #[cfg(target_os = "windows")]
 use super::models::{WifiBand, WifiInterface, WifiNetwork};
+#[cfg(any(target_os = "windows", test))]
 use super::models::{WifiSecurity, WifiStandard};
 #[cfg(target_os = "windows")]
 use super::oui::resolve_vendor_from_bssid;
 #[cfg(target_os = "windows")]
 use super::permissions::PlatformCapabilityProbe;
+#[cfg(any(target_os = "windows", test))]
 use super::security::classify_security_label;
 #[cfg(target_os = "windows")]
 use super::signal::classify_signal;
@@ -20,6 +22,7 @@ use super::linux::{OsScanFailure, OsScanOutcome, OsWifiConnection};
 // Shared Windows Wi-Fi enum / IE helpers (available across OSes for tests)
 // =========================================================================
 
+#[cfg(any(target_os = "windows", test))]
 pub fn map_dot11_phy_type(phy: u32) -> WifiStandard {
     match phy {
         4 => WifiStandard::Dot11a,  // dot11_phy_type_ofdm
@@ -33,6 +36,7 @@ pub fn map_dot11_phy_type(phy: u32) -> WifiStandard {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub fn map_windows_auth_cipher(auth: u32, cipher: u32, security_enabled: bool, one_x: bool) -> (WifiSecurity, Option<String>, String) {
     if !security_enabled || (auth == 1 && cipher == 0) {
         return (WifiSecurity::Open, Some("Open".to_string()), "Open".to_string());
@@ -70,6 +74,7 @@ pub fn map_windows_auth_cipher(auth: u32, cipher: u32, security_enabled: bool, o
 }
 
 /// Parses 802.11 Information Elements (HT Operation ID=61, VHT Operation ID=192) for channel width in MHz.
+#[cfg(any(target_os = "windows", test))]
 pub fn parse_ie_channel_width(ies: &[u8]) -> Option<u16> {
     let mut idx = 0usize;
     let mut width: Option<u16> = None;

@@ -537,4 +537,24 @@ BSS aa:bb:cc:11:22:33(on wlan0)
         assert_eq!(disabled.status, WifiCapabilityStatus::WifiDisabled);
         assert!(!disabled.can_scan);
     }
+
+    #[test]
+    fn test_windows_wifi_enum_and_ie_helpers() {
+        assert_eq!(super::windows::map_dot11_phy_type(8), WifiStandard::Dot11ac);
+        assert_eq!(super::windows::map_dot11_phy_type(10), WifiStandard::Dot11ax);
+        assert_eq!(super::windows::map_dot11_phy_type(99), WifiStandard::Unknown);
+
+        let (sec_open, _, lbl_open) = super::windows::map_windows_auth_cipher(1, 0, false, false);
+        assert_eq!(sec_open, WifiSecurity::Open);
+        assert_eq!(lbl_open, "Open");
+
+        let (sec_sae, auth_sae, lbl_sae) = super::windows::map_windows_auth_cipher(9, 4, true, false);
+        assert_eq!(sec_sae, WifiSecurity::Wpa3Personal);
+        assert_eq!(auth_sae.as_deref(), Some("SAE"));
+        assert_eq!(lbl_sae, "WPA3-SAE");
+
+        // HT Operation IE (id=61, len=2, sec_offset=1 -> 40 MHz) + VHT Operation IE (id=192, len=1, width=1 -> 80 MHz)
+        let ies = [61u8, 2, 36, 1, 192, 1, 1];
+        assert_eq!(super::windows::parse_ie_channel_width(&ies), Some(80));
+    }
 }

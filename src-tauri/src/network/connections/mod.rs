@@ -6,7 +6,6 @@ pub mod windows;
 use super::models::RawSocketEntry;
 use crate::models::NetworkInterface;
 
-#[allow(dead_code)]
 pub fn make_socket_key(sock: &RawSocketEntry) -> String {
     if let Some(inode) = sock.inode {
         format!("{}:{}:{}", sock.protocol, sock.pid.unwrap_or(0), inode)

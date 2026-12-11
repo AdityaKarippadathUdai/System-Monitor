@@ -126,23 +126,6 @@ pub fn resolve_window(filter: &Option<AnalyticsFilterQuery>, now_ms: u64) -> Ana
     }
 }
 
-pub fn period_to_short_str(window: &AnalyticsWindow) -> &'static str {
-    let span = window.end_ms.saturating_sub(window.start_ms);
-    if span <= 5 * 60_000 + 5_000 {
-        "5m"
-    } else if span <= 15 * 60_000 + 5_000 {
-        "15m"
-    } else if span <= 65 * 60_000 {
-        "1h"
-    } else if span <= 25 * 3600 * 1000 {
-        "24h"
-    } else if span <= 8 * 24 * 3600 * 1000 {
-        "7d"
-    } else {
-        "30d"
-    }
-}
-
 pub fn compute_metric_delta(current: Option<f64>, previous: Option<f64>) -> PeriodMetricDelta {
     match (current, previous) {
         (Some(c), Some(p)) => {

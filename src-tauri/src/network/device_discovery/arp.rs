@@ -98,6 +98,9 @@ pub fn merge_arp_into_neighbor_entries(
             if existing.mac_address.is_none() {
                 existing.mac_address = Some(res.mac_address.clone());
             }
+            if existing.rtt_ms.is_none() {
+                existing.rtt_ms = res.rtt_ms;
+            }
             existing.is_reachable_state = true;
             existing.state = "ARP_REACHABLE".to_string();
         } else {
@@ -108,6 +111,7 @@ pub fn merge_arp_into_neighbor_entries(
                 interface_name: Some(interface_name.to_string()),
                 state: "ARP_REACHABLE".to_string(),
                 is_reachable_state: true,
+                rtt_ms: res.rtt_ms,
                 source: res.source,
             });
         }

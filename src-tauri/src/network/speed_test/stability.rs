@@ -39,10 +39,6 @@ impl StabilityTracker {
         self.events = events;
     }
 
-    pub fn events(&self) -> &[NetworkStabilityEvent] {
-        &self.events
-    }
-
     pub fn clear_events(&mut self) {
         self.events.clear();
         self.interruption_count = 0;

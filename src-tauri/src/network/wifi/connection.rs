@@ -112,7 +112,13 @@ pub fn merge_os_connection(
         standard: conn.standard,
         standard_label: conn.standard.label().to_string(),
         security: conn.security,
-        security_label: conn.security.label().to_string(),
+        security_label: if conn.security == WifiSecurity::Unknown {
+            conn.security_raw
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| conn.security.label().to_string())
+        } else {
+            conn.security.label().to_string()
+        },
         auth_method: conn.auth_method,
         link_speed_mbps,
         rx_rate_mbps: conn.rx_rate_mbps,

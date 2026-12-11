@@ -2,6 +2,7 @@
 use super::mac_vendor::normalize_mac;
 #[cfg(target_os = "windows")]
 use super::models::NeighborEntry;
+#[cfg(target_os = "windows")]
 use std::collections::HashMap;
 #[cfg(target_os = "windows")]
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -96,6 +97,7 @@ pub fn read_windows_neighbors() -> Vec<NeighborEntry> {
                 interface_name: iface_name,
                 state: state_label.to_string(),
                 is_reachable_state: reachable,
+                rtt_ms: None,
                 source: "Windows IP Helper (GetIpNetTable2)".to_string(),
             });
         }
@@ -106,6 +108,7 @@ pub fn read_windows_neighbors() -> Vec<NeighborEntry> {
     out
 }
 
+#[cfg(target_os = "windows")]
 pub fn read_windows_hosts_hints() -> HashMap<String, String> {
     let mut map = HashMap::new();
     let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());

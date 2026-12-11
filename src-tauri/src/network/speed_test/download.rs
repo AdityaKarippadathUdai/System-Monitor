@@ -20,7 +20,6 @@ pub struct TransferSample {
 #[derive(Debug, Clone)]
 pub struct DownloadTransferOutcome {
     pub bytes_received: u64,
-    pub duration_secs: f64,
     pub mbps: Option<f64>,
     pub loaded_latency_ms: Option<f64>,
     pub cancelled: bool,
@@ -97,7 +96,6 @@ where
         if cancel.load(Ordering::SeqCst) {
             return Ok(DownloadTransferOutcome {
                 bytes_received: 0,
-                duration_secs: 0.0,
                 mbps: None,
                 loaded_latency_ms: None,
                 cancelled: true,
@@ -219,7 +217,6 @@ where
 
     Ok(DownloadTransferOutcome {
         bytes_received,
-        duration_secs: (elapsed * 100.0).round() / 100.0,
         mbps,
         loaded_latency_ms,
         cancelled,
@@ -278,7 +275,6 @@ where
             let _ = child.kill().await;
             return Ok(DownloadTransferOutcome {
                 bytes_received: 0,
-                duration_secs: (start.elapsed().as_secs_f64() * 100.0).round() / 100.0,
                 mbps: None,
                 loaded_latency_ms: average_opt(&loaded_samples),
                 cancelled: true,
@@ -301,7 +297,6 @@ where
             let mbps = compute_mbps(bytes, elapsed);
             return Ok(DownloadTransferOutcome {
                 bytes_received: bytes,
-                duration_secs: (elapsed * 100.0).round() / 100.0,
                 mbps,
                 loaded_latency_ms: average_opt(&loaded_samples),
                 cancelled: false,

@@ -92,10 +92,6 @@ impl WifiHistoryStore {
         }
     }
 
-    pub fn retention_days(&self) -> u32 {
-        self.retention_days
-    }
-
     pub fn set_retention_days(&mut self, days: u32, now_ms: u64) -> u32 {
         self.retention_days = days.clamp(1, 30);
         self.prune_expired(now_ms);
