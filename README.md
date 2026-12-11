@@ -8,6 +8,8 @@
 [![Rust](https://img.shields.io/badge/Rust-2021_Edition-dea584?logo=rust&logoColor=black)](https://www.rust-lang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-v22_LTS-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 
+![SysMon Pro — Cross-Platform Hardware Telemetry & Network Diagnostics Suite](docs/assets/sysmon-banner.svg)
+
 **SysMon Pro** is a real-time, cross-platform hardware telemetry and process monitoring suite built for **Linux** (Ubuntu, Debian, Arch Linux, Fedora) and **Windows 10 / Windows 11**. It pairs a unified **React 19 + TypeScript + Tailwind CSS v4** interface with a dual backend architecture:
 
 1. **Native Desktop Engine (Tauri v2 + Rust)**: Automatically detects the host OS at runtime and compiles native telemetry collectors (`#[cfg(target_os = "linux")]` and `#[cfg(target_os = "windows")]`) inside a thread-safe `MonitorEngine`. Telemetry streams to the UI over low-latency `system_metrics_stream` IPC events via `tokio::task::spawn_blocking`.
@@ -17,8 +19,23 @@
 
 ---
 
+## Live Visual Previews
+
+### Live System Telemetry Workspace (Animated SVG)
+Real-time `system_metrics_stream` loop feeding CPU core load bars, Memory & Swap gauges, discrete GPU telemetry, Network throughput sparklines, rolling 60s multi-metric charts, and guarded process rows:
+
+![SysMon Pro Live Hardware Telemetry](docs/assets/sysmon-live-telemetry.svg)
+
+### Live 10-Phase Network Diagnostics Suite (Animated SVG)
+User-initiated `libpcap`/`AF_PACKET`/`Npcap` packet stream, `wlanapi`/`iw` Wi-Fi spectrum analysis, RFC 1035 DNS query–response RTT correlation, HTTP/TLS speed benchmarking, and local `RFC 1918` LAN device discovery:
+
+![SysMon Pro Live 10-Phase Network Diagnostics](docs/assets/sysmon-live-network.svg)
+
+---
+
 ## Table of Contents
 
+- [Live Visual Previews](#live-visual-previews)
 - [Features & Application Views](#features--application-views)
 - [Tech Stack](#tech-stack)
 - [Cross-Platform Telemetry Architecture](#cross-platform-telemetry-architecture)
@@ -223,6 +240,8 @@ The **Analytics & PCAP** tab inside **Network** (`Network -> Analytics & PCAP`) 
 ---
 
 ## Cross-Platform Telemetry Architecture
+
+![SysMon Pro Dual-Engine Cross-Platform Architecture](docs/assets/sysmon-architecture.svg)
 
 ### Platform Detection & Dual-Engine Bridge
 - **Runtime Bridge (`src/services/systemMonitor.ts`, `src/services/tauriBridge.ts`)**: Checks `window.__TAURI__` / `window.__TAURI_INTERNALS__`. When running inside the desktop app, all commands invoke Rust IPC directly and subscribe to the `system_metrics_stream` event loop (`src-tauri/src/main.rs`). When opened in a browser via `npm run dev` or `npm run start`, the UI switches transparently to the Express REST API on port `3000`.
@@ -616,6 +635,11 @@ Three independent workflows build artifacts on pushes to `main`/`master`, pull r
 │   ├── build.yml                       # Ubuntu CI workflow (.deb & .AppImage)
 │   ├── build-arch.yml                  # Arch Linux CI workflow (.pkg.tar.zst)
 │   └── build-windows.yml               # Windows CI workflow (NSIS .exe, .msi & GitHub Releases)
+├── docs/assets/
+│   ├── sysmon-banner.svg               # Vector hero banner
+│   ├── sysmon-architecture.svg         # Dual-engine cross-platform architecture diagram
+│   ├── sysmon-live-telemetry.svg       # Animated live hardware telemetry preview
+│   └── sysmon-live-network.svg         # Animated live 10-phase network diagnostics preview
 ├── packaging/arch/
 │   ├── PKGBUILD                        # Arch Linux package build script (makepkg)
 │   ├── .SRCINFO                        # Arch package metadata
