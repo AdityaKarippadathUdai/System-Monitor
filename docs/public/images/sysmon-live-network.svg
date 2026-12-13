@@ -1,0 +1,185 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 560" width="1160" height="560" role="img" aria-label="SysMon Pro Live 10-Phase Network Diagnostics Pipeline">
+  <defs>
+    <clipPath id="pktStreamClip">
+      <rect x="24" y="106" width="540" height="170" rx="6"/>
+    </clipPath>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .sans { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+      @keyframes packetScroll {
+        0% { transform: translateY(0px); }
+        100% { transform: translateY(-108px); }
+      }
+      @keyframes radarSweep {
+        0% { transform: rotate(0deg); }
+        100% { transform: rotate(360deg); }
+      }
+      @keyframes pulse {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.3; }
+      }
+      @keyframes wifiRing {
+        0% { opacity: 0.9; stroke-width: 2.5; }
+        100% { opacity: 0.15; stroke-width: 1; }
+      }
+      .pkt-scroll { animation: packetScroll 6s linear infinite; }
+      .radar-arm { transform-origin: 990px 410px; animation: radarSweep 4.2s linear infinite; }
+      .dot-pulse { animation: pulse 1.4s ease-in-out infinite; }
+      .wifi-arc { animation: wifiRing 2.4s ease-out infinite; }
+    </style>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="4" y="4" width="1152" height="552" rx="14" fill="#05070A" stroke="#1A2633" stroke-width="2"/>
+
+  <!-- Top Tab Navigation Bar (Phases 1-10) -->
+  <rect x="4" y="4" width="1152" height="56" rx="14" fill="#080B10"/>
+  <rect x="4" y="34" width="1152" height="26" fill="#080B10"/>
+  <line x1="4" y1="60" x2="1156" y2="60" stroke="#1A2633" stroke-width="1"/>
+
+  <g transform="translate(20, 16)" font-size="11" class="mono">
+    <rect x="0" y="0" width="84" height="28" rx="6" fill="#101720" stroke="#1A2633"/><text x="42" y="18" fill="#94A3B8" text-anchor="middle">Overview</text>
+    <rect x="92" y="0" width="96" height="28" rx="6" fill="#101720" stroke="#1A2633"/><text x="140" y="18" fill="#94A3B8" text-anchor="middle">Applications</text>
+    <rect x="196" y="0" width="98" height="28" rx="6" fill="#101720" stroke="#1A2633"/><text x="245" y="18" fill="#94A3B8" text-anchor="middle">Connections</text>
+    <rect x="302" y="0" width="114" height="28" rx="6" fill="#EC4899" fill-opacity="0.18" stroke="#EC4899" stroke-opacity="0.65"/><text x="359" y="18" fill="#F472B6" font-weight="700" text-anchor="middle">Packet Monitor</text>
+    <rect x="424" y="0" width="106" height="28" rx="6" fill="#06B6D4" fill-opacity="0.14" stroke="#06B6D4" stroke-opacity="0.45"/><text x="477" y="18" fill="#67E8F9" text-anchor="middle">Wi-Fi Analyzer</text>
+    <rect x="538" y="0" width="96" height="28" rx="6" fill="#10B981" fill-opacity="0.14" stroke="#10B981" stroke-opacity="0.45"/><text x="586" y="18" fill="#6EE7B7" text-anchor="middle">DNS Monitor</text>
+    <rect x="642" y="0" width="80" height="28" rx="6" fill="#F59E0B" fill-opacity="0.14" stroke="#F59E0B" stroke-opacity="0.45"/><text x="682" y="18" fill="#FCD34D" text-anchor="middle">Security</text>
+    <rect x="730" y="0" width="118" height="28" rx="6" fill="#3B82F6" fill-opacity="0.14" stroke="#3B82F6" stroke-opacity="0.45"/><text x="789" y="18" fill="#93C5FD" text-anchor="middle">Speed &amp; Quality</text>
+    <rect x="856" y="0" width="76" height="28" rx="6" fill="#101720" stroke="#1A2633"/><text x="894" y="18" fill="#CBD5E1" text-anchor="middle">Devices</text>
+    <rect x="940" y="0" width="176" height="28" rx="6" fill="#101720" stroke="#1A2633"/><text x="1028" y="18" fill="#CBD5E1" text-anchor="middle">Analytics &amp; PCAP</text>
+  </g>
+
+  <!-- Panel 1: Live Packet Capture Stream (Phase 4) -->
+  <rect x="20" y="76" width="552" height="214" rx="10" fill="#0B1118" stroke="#1A2633"/>
+  <circle cx="38" cy="94" r="4" fill="#EC4899" class="dot-pulse"/>
+  <text x="50" y="98" fill="#F1F5F9" font-size="12.5" font-weight="600" class="sans">Live Packet Monitor (libpcap / AF_PACKET / Npcap)</text>
+  <text x="554" y="98" fill="#94A3B8" font-size="10" class="mono" text-anchor="end">BPF: tcp or udp port 53</text>
+
+  <g clip-path="url(#pktStreamClip)">
+    <rect x="24" y="106" width="540" height="170" fill="#06090E"/>
+    <g class="pkt-scroll mono" font-size="10.5">
+      <g transform="translate(34, 126)">
+        <text x="0" y="0" fill="#64748B">#1041</text><text x="52" y="0" fill="#F472B6">TLSv1.3</text><text x="116" y="0" fill="#CBD5E1">192.168.1.42:54102 → 140.82.121.4:443</text><text x="440" y="0" fill="#94A3B8">ClientHello SNI</text>
+      </g>
+      <g transform="translate(34, 152)">
+        <text x="0" y="0" fill="#64748B">#1042</text><text x="52" y="0" fill="#34D399">DNS</text><text x="116" y="0" fill="#CBD5E1">192.168.1.42:49211 → 1.1.1.1:53</text><text x="440" y="0" fill="#34D399">A api.github.com</text>
+      </g>
+      <g transform="translate(34, 178)">
+        <text x="0" y="0" fill="#64748B">#1043</text><text x="52" y="0" fill="#34D399">DNS</text><text x="116" y="0" fill="#CBD5E1">1.1.1.1:53 → 192.168.1.42:49211</text><text x="440" y="0" fill="#6EE7B7">RTT 8.4 ms</text>
+      </g>
+      <g transform="translate(34, 204)">
+        <text x="0" y="0" fill="#64748B">#1044</text><text x="52" y="0" fill="#60A5FA">QUIC</text><text x="116" y="0" fill="#CBD5E1">192.168.1.42:60318 → 142.250.193.14:443</text><text x="440" y="0" fill="#94A3B8">Initial 1280 B</text>
+      </g>
+      <g transform="translate(34, 230)">
+        <text x="0" y="0" fill="#64748B">#1045</text><text x="52" y="0" fill="#FBBF24">ARP</text><text x="116" y="0" fill="#CBD5E1">192.168.1.1 → Broadcast</text><text x="440" y="0" fill="#94A3B8">Who has .42?</text>
+      </g>
+      <g transform="translate(34, 256)">
+        <text x="0" y="0" fill="#64748B">#1046</text><text x="52" y="0" fill="#F472B6">TLSv1.3</text><text x="116" y="0" fill="#CBD5E1">192.168.1.42:54102 → 140.82.121.4:443</text><text x="440" y="0" fill="#94A3B8">AppData 1420 B</text>
+      </g>
+      <g transform="translate(34, 282)">
+        <text x="0" y="0" fill="#64748B">#1047</text><text x="52" y="0" fill="#34D399">DNS</text><text x="116" y="0" fill="#CBD5E1">192.168.1.42:51090 → 9.9.9.9:53</text><text x="440" y="0" fill="#34D399">AAAA crates.io</text>
+      </g>
+      <g transform="translate(34, 308)">
+        <text x="0" y="0" fill="#64748B">#1048</text><text x="52" y="0" fill="#60A5FA">TCP</text><text x="116" y="0" fill="#CBD5E1">192.168.1.42:44312 → 192.168.1.25:22</text><text x="440" y="0" fill="#94A3B8">[ACK] Len 68</text>
+      </g>
+    </g>
+  </g>
+
+  <!-- Panel 2: Wi-Fi Analyzer & DNS Monitor (Phases 5 & 6) -->
+  <rect x="588" y="76" width="552" height="214" rx="10" fill="#0B1118" stroke="#1A2633"/>
+  <circle cx="606" cy="94" r="4" fill="#06B6D4" class="dot-pulse"/>
+  <text x="618" y="98" fill="#F1F5F9" font-size="12.5" font-weight="600" class="sans">Wi-Fi Spectrum (wlanapi / iw) &amp; DNS Correlator</text>
+
+  <!-- Wi-Fi Signal Rings -->
+  <g transform="translate(656, 224)">
+    <path d="M -52 -42 A 64 64 0 0 1 52 -42" fill="none" stroke="#06B6D4" class="wifi-arc"/>
+    <path d="M -36 -28 A 44 44 0 0 1 36 -28" fill="none" stroke="#22D3EE" stroke-width="2.5"/>
+    <path d="M -20 -14 A 24 24 0 0 1 20 -14" fill="none" stroke="#67E8F9" stroke-width="2.5"/>
+    <circle cx="0" cy="0" r="5" fill="#06B6D4"/>
+    <text x="0" y="24" fill="#F1F5F9" font-size="12" font-weight="700" class="mono" text-anchor="middle">-48 dBm · 5 GHz</text>
+    <text x="0" y="42" fill="#64748B" font-size="10" class="mono" text-anchor="middle">Ch 149 · 80 MHz · Wi-Fi 6</text>
+  </g>
+
+  <!-- DNS Correlation & Moving Query Packet -->
+  <g transform="translate(768, 128)" class="mono">
+    <rect x="0" y="0" width="352" height="142" rx="8" fill="#06090E" stroke="#14202C"/>
+    <text x="14" y="22" fill="#34D399" font-size="11" font-weight="700">RFC 1035 QUERY ↔ RESPONSE</text>
+    <rect x="14" y="42" width="102" height="34" rx="5" fill="#0B1118" stroke="#3B82F6" stroke-opacity="0.5"/>
+    <text x="65" y="63" fill="#93C5FD" font-size="10.5" text-anchor="middle">Local Socket</text>
+
+    <line x1="120" y1="59" x2="232" y2="59" stroke="#1E293B" stroke-width="2" stroke-dasharray="4 4"/>
+    <circle r="4.5" fill="#10B981">
+      <animateMotion dur="2s" repeatCount="indefinite" path="M 122 59 L 230 59 L 122 59"/>
+    </circle>
+
+    <rect x="236" y="42" width="102" height="34" rx="5" fill="#0B1118" stroke="#10B981" stroke-opacity="0.5"/>
+    <text x="287" y="63" fill="#6EE7B7" font-size="10.5" text-anchor="middle">1.1.1.1:53</text>
+
+    <text x="14" y="102" fill="#CBD5E1" font-size="10.5">p50: 8.2 ms · p95: 19.4 ms</text>
+    <text x="14" y="122" fill="#64748B" font-size="10">Opt-in Wire Tap · Zero Auto-Probe</text>
+  </g>
+
+  <!-- Panel 3: Security & Speed Quality (Phases 7 & 8) -->
+  <rect x="20" y="306" width="552" height="232" rx="10" fill="#0B1118" stroke="#1A2633"/>
+  <circle cx="38" cy="326" r="4" fill="#F59E0B" class="dot-pulse"/>
+  <text x="50" y="330" fill="#F1F5F9" font-size="12.5" font-weight="600" class="sans">Security Monitor (Phase 7) &amp; Speed/Quality (Phase 8)</text>
+
+  <!-- Animated Throughput Bars -->
+  <g transform="translate(38, 354)" class="mono">
+    <text x="0" y="12" fill="#94A3B8" font-size="10.5">DOWNLOAD (Multi-Stream HTTPS)</text>
+    <text x="514" y="12" fill="#60A5FA" font-size="12" font-weight="700" text-anchor="end">842.6 Mbps</text>
+    <rect x="0" y="20" width="514" height="10" rx="5" fill="#131C26"/>
+    <rect x="0" y="20" width="430" height="10" rx="5" fill="#3B82F6">
+      <animate attributeName="width" values="380;445;420;436;380" dur="3.4s" repeatCount="indefinite"/>
+    </rect>
+
+    <text x="0" y="54" fill="#94A3B8" font-size="10.5">UPLOAD (Streaming Benchmark)</text>
+    <text x="514" y="54" fill="#34D399" font-size="12" font-weight="700" text-anchor="end">310.4 Mbps</text>
+    <rect x="0" y="62" width="514" height="10" rx="5" fill="#131C26"/>
+    <rect x="0" y="62" width="268" height="10" rx="5" fill="#10B981">
+      <animate attributeName="width" values="240;282;260;274;240" dur="3.8s" repeatCount="indefinite"/>
+    </rect>
+
+    <rect x="0" y="92" width="514" height="72" rx="8" fill="#06090E" stroke="#14202C"/>
+    <text x="14" y="114" fill="#FCD34D" font-size="11" font-weight="700">EXPLAINABLE SECURITY RULES</text>
+    <text x="14" y="134" fill="#CBD5E1" font-size="10.5">• Listening Ports Baseline: Verified (allowlist rules active)</text>
+    <text x="14" y="152" fill="#94A3B8" font-size="10.5">• Latency 11.4 ms · Jitter 1.2 ms · Loss 0.0% · Quality 96/100</text>
+  </g>
+
+  <!-- Panel 4: Device Discovery Radar & PCAP Export (Phases 9 & 10) -->
+  <rect x="588" y="306" width="552" height="232" rx="10" fill="#0B1118" stroke="#1A2633"/>
+  <circle cx="606" cy="326" r="4" fill="#10B981" class="dot-pulse"/>
+  <text x="618" y="330" fill="#F1F5F9" font-size="12.5" font-weight="600" class="sans">LAN Device Discovery (Phase 9) &amp; PCAP Analytics (Phase 10)</text>
+
+  <!-- Discovered Device List -->
+  <g transform="translate(606, 354)" class="mono" font-size="10.5">
+    <rect x="0" y="0" width="254" height="36" rx="6" fill="#06090E" stroke="#14202C"/>
+    <circle cx="16" cy="18" r="4" fill="#10B981"/><text x="28" y="16" fill="#F1F5F9">192.168.1.1 · Gateway</text><text x="28" y="29" fill="#64748B" font-size="9.5">RTT 0.8ms · Trusted</text>
+
+    <rect x="0" y="44" width="254" height="36" rx="6" fill="#06090E" stroke="#14202C"/>
+    <circle cx="16" cy="62" r="4" fill="#3B82F6"/><text x="28" y="60" fill="#F1F5F9">192.168.1.25 · NAS Server</text><text x="28" y="73" fill="#64748B" font-size="9.5">Synology OUI · 1.1ms</text>
+
+    <rect x="0" y="88" width="254" height="36" rx="6" fill="#06090E" stroke="#14202C"/>
+    <circle cx="16" cy="106" r="4" fill="#F59E0B"/><text x="28" y="104" fill="#F1F5F9">192.168.1.88 · Mobile</text><text x="28" y="117" fill="#64748B" font-size="9.5">Randomized MAC (0x02)</text>
+
+    <rect x="0" y="132" width="254" height="34" rx="6" fill="#101720" stroke="#1A2633"/>
+    <text x="127" y="153" fill="#93C5FD" text-anchor="middle">PCAP / PCAPNG · MD · CSV</text>
+  </g>
+
+  <!-- Radar Visualization (centered at 990, 410) -->
+  <circle cx="990" cy="410" r="80" fill="#06090E" stroke="#1A2633" stroke-width="1.5"/>
+  <circle cx="990" cy="410" r="54" fill="none" stroke="#14202C" stroke-width="1"/>
+  <circle cx="990" cy="410" r="28" fill="none" stroke="#14202C" stroke-width="1"/>
+  <line x1="910" y1="410" x2="1070" y2="410" stroke="#14202C"/>
+  <line x1="990" y1="330" x2="990" y2="490" stroke="#14202C"/>
+  <g class="radar-arm">
+    <path d="M 990 410 L 990 330 A 80 80 0 0 1 1046 353 Z" fill="#10B981" fill-opacity="0.16"/>
+    <line x1="990" y1="410" x2="990" y2="330" stroke="#10B981" stroke-width="2"/>
+  </g>
+  <circle cx="990" cy="410" r="4" fill="#10B981"/>
+  <circle cx="1028" cy="376" r="4" fill="#3B82F6" class="dot-pulse"/>
+  <circle cx="954" cy="442" r="4" fill="#F59E0B" class="dot-pulse"/>
+  <circle cx="1038" cy="446" r="4" fill="#06B6D4" class="dot-pulse"/>
+  <text x="990" y="514" fill="#64748B" font-size="10" class="mono" text-anchor="middle">RFC 1918 Local Subnet Only</text>
+</svg>

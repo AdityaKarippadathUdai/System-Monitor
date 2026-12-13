@@ -9,3 +9,6 @@ coverage/
 packaging/arch/src/
 packaging/arch/pkg/
 *.pkg.tar.*
+docs/node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/

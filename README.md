@@ -7,6 +7,7 @@
 [![Tauri](https://img.shields.io/badge/Tauri-v2.12-ffc131?logo=tauri&logoColor=black)](https://v2.tauri.app/)
 [![Rust](https://img.shields.io/badge/Rust-2021_Edition-dea584?logo=rust&logoColor=black)](https://www.rust-lang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-v22_LTS-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Documentation](https://img.shields.io/badge/Docs-GitHub_Pages-3b82f6?logo=vitepress&logoColor=white)](https://adityakarippadathudai.github.io/System-Monitor/)
 
 ![SysMon Pro — Cross-Platform Hardware Telemetry & Network Diagnostics Suite](docs/assets/sysmon-banner.svg)
 
@@ -16,6 +17,15 @@
 2. **Full-Stack Web Engine (Node.js + Express + Vite)**: Runs on port `3000` using `systeminformation` and OS-native probes, allowing remote or browser-based inspection with automatic fallback when the Tauri runtime is not active.
 
 > **Honest Telemetry Policy**: Unsupported hardware sensors (such as CPU package temperature on virtual machines or fan speed on integrated GPUs) are emitted as `null` in telemetry payloads and rendered explicitly as `N/A` in the UI. SysMon Pro never fabricates or interpolates fake sensor readings.
+
+---
+
+## Documentation
+
+Full guides for installation, hardware monitoring, Desktop Experience & Gaming Mode, 10-Phase Network Diagnostics, architecture diagrams, and native packaging live on the official documentation site:
+
+- **Online Documentation**: [https://adityakarippadathudai.github.io/System-Monitor/](https://adityakarippadathudai.github.io/System-Monitor/)
+- **Source (`docs/`)**: Built with VitePress (`cd docs && npm install && npm run docs:dev` to preview locally)
 
 ---
 
