@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 580" width="1160" height="580" role="img" aria-label="SysMon Pro Continuous Telemetry Stream Sequence">
+  <defs>
+    <marker id="seqBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#3B82F6"/>
+    </marker>
+    <marker id="seqCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#06B6D4"/>
+    </marker>
+    <marker id="seqEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#10B981"/>
+    </marker>
+    <marker id="seqAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#F59E0B"/>
+    </marker>
+  </defs>
+
+  <!-- Background Frame -->
+  <rect x="4" y="4" width="1152" height="572" rx="14" fill="#05070A" stroke="#1A2633" stroke-width="2"/>
+  <text x="32" y="40" fill="#F1F5F9" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="700">Continuous Telemetry Stream Sequence</text>
+  <text x="1128" y="40" fill="#64748B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" text-anchor="end">Tokio spawn_blocking · Tauri v2 IPC · Zustand Circular History</text>
+
+  <!-- PARTICIPANT HEADERS -->
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" text-anchor="middle">
+    <!-- P1: OS Kernel -->
+    <rect x="30" y="64" width="196" height="54" rx="8" fill="#0B1118" stroke="#06B6D4" stroke-opacity="0.65"/>
+    <text x="128" y="87" fill="#22D3EE" font-size="12" font-weight="700">OS Kernel &amp; Drivers</text>
+    <text x="128" y="105" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="9.5">/proc · sysfs · PDH · DXGI · NVML</text>
+
+    <!-- P2: Tokio Worker -->
+    <rect x="256" y="64" width="204" height="54" rx="8" fill="#0B1118" stroke="#3B82F6" stroke-opacity="0.65"/>
+    <text x="358" y="87" fill="#60A5FA" font-size="12" font-weight="700">Tokio Blocking Worker</text>
+    <text x="358" y="105" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="9.5">MonitorEngine (sys_monitor.rs)</text>
+
+    <!-- P3: Tauri Event Loop -->
+    <rect x="490" y="64" width="196" height="54" rx="8" fill="#0B1118" stroke="#3B82F6" stroke-opacity="0.65"/>
+    <text x="588" y="87" fill="#93C5FD" font-size="12" font-weight="700">Tauri Emitter Loop</text>
+    <text x="588" y="105" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="9.5">main.rs (250ms–10000ms)</text>
+
+    <!-- P4: Zustand Store -->
+    <rect x="716" y="64" width="200" height="54" rx="8" fill="#0B1118" stroke="#10B981" stroke-opacity="0.65"/>
+    <text x="816" y="87" fill="#34D399" font-size="12" font-weight="700">Zustand systemStore</text>
+    <text x="816" y="105" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="9.5">tauriBridge · metricHistory</text>
+
+    <!-- P5: React UI -->
+    <rect x="946" y="64" width="184" height="54" rx="8" fill="#0B1118" stroke="#F59E0B" stroke-opacity="0.65"/>
+    <text x="1038" y="87" fill="#FBBF24" font-size="12" font-weight="700">React 19 UI &amp; Overlays</text>
+    <text x="1038" y="105" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="9.5">Pages · Widget · Overlay</text>
+  </g>
+
+  <!-- LIFELINES -->
+  <g stroke="#1E293B" stroke-width="1.5" stroke-dasharray="6 5">
+    <line x1="128" y1="118" x2="128" y2="474"/>
+    <line x1="358" y1="118" x2="358" y2="474"/>
+    <line x1="588" y1="118" x2="588" y2="474"/>
+    <line x1="816" y1="118" x2="816" y2="474"/>
+    <line x1="1038" y1="118" x2="1038" y2="474"/>
+  </g>
+
+  <!-- LOOP CONTAINER -->
+  <rect x="24" y="136" width="1112" height="320" rx="10" fill="#080B10" fill-opacity="0.55" stroke="#3B82F6" stroke-opacity="0.4" stroke-dasharray="8 4"/>
+  <rect x="24" y="136" width="336" height="24" rx="6" fill="#1E3A8A" stroke="#3B82F6"/>
+  <text x="36" y="152" fill="#EFF6FF" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700">LOOP · Every poll_interval_ms (250ms – 10000ms)</text>
+
+  <!-- Step 1: Loop -> Worker -->
+  <line x1="588" y1="188" x2="366" y2="188" stroke="#3B82F6" stroke-width="2" marker-end="url(#seqBlue)"/>
+  <rect x="382" y="168" width="192" height="16" rx="3" fill="#05070A"/>
+  <text x="478" y="180" fill="#93C5FD" font-family="ui-monospace, monospace" font-size="10" text-anchor="middle">1. spawn_blocking → Lock Mutex</text>
+
+  <!-- Step 2: Worker -> Kernel -->
+  <line x1="358" y1="228" x2="136" y2="228" stroke="#06B6D4" stroke-width="2" marker-end="url(#seqCyan)"/>
+  <rect x="148" y="208" width="198" height="16" rx="3" fill="#05070A"/>
+  <text x="247" y="220" fill="#67E8F9" font-family="ui-monospace, monospace" font-size="10" text-anchor="middle">2. Read CPU/Mem/GPU/Disk/Net + FPS</text>
+
+  <!-- Step 3: Kernel -> Worker -->
+  <line x1="128" y1="268" x2="350" y2="268" stroke="#06B6D4" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#seqCyan)"/>
+  <rect x="142" y="248" width="208" height="16" rx="3" fill="#05070A"/>
+  <text x="246" y="260" fill="#A5F3FC" font-family="ui-monospace, monospace" font-size="10" text-anchor="middle">3. Raw Deltas (None → null / N/A)</text>
+
+  <!-- Step 4: Worker -> Loop -->
+  <line x1="358" y1="308" x2="580" y2="308" stroke="#3B82F6" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#seqBlue)"/>
+  <rect x="378" y="288" width="196" height="16" rx="3" fill="#05070A"/>
+  <text x="476" y="300" fill="#BFDBFE" font-family="ui-monospace, monospace" font-size="10" text-anchor="middle">4. Unified SystemOverview JSON</text>
+
+  <!-- Step 5: Loop -> Store -->
+  <line x1="588" y1="348" x2="808" y2="348" stroke="#10B981" stroke-width="2.2" marker-end="url(#seqEmerald)"/>
+  <rect x="606" y="328" width="192" height="16" rx="3" fill="#05070A"/>
+  <text x="702" y="340" fill="#6EE7B7" font-family="ui-monospace, monospace" font-size="10" text-anchor="middle">5. Emit "system_metrics_stream"</text>
+
+  <!-- Step 6: Self Store Buffer Update -->
+  <path d="M 816 364 L 870 364 L 870 396 L 824 396" fill="none" stroke="#10B981" stroke-width="1.8" marker-end="url(#seqEmerald)"/>
+  <rect x="876" y="366" width="246" height="28" rx="5" fill="#0B1118" stroke="#10B981" stroke-opacity="0.45"/>
+  <text x="999" y="384" fill="#A7F3D0" font-family="ui-monospace, monospace" font-size="9.5" text-anchor="middle">6. Push circular buffer (30s / 60s / 120s)</text>
+
+  <!-- Step 7: Store -> React UI -->
+  <line x1="816" y1="432" x2="1030" y2="432" stroke="#F59E0B" stroke-width="2" marker-end="url(#seqAmber)"/>
+  <rect x="830" y="412" width="194" height="16" rx="3" fill="#05070A"/>
+  <text x="927" y="424" fill="#FDE68A" font-family="ui-monospace, monospace" font-size="10" text-anchor="middle">7. Selective Widget Re-Render</text>
+
+  <!-- FOOTER CALLOUTS: PROCESS RATE GUARD + WEB MODE -->
+  <g transform="translate(24, 480)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">
+    <rect x="0" y="0" width="546" height="68" rx="8" fill="#0B1118" stroke="#1A2633"/>
+    <text x="14" y="22" fill="#60A5FA" font-weight="700">PROCESS POLLING GUARD (useSystemStats.ts)</text>
+    <text x="14" y="40" fill="#CBD5E1">Process enumeration stays clamped &gt;= 1000ms in Tauri Desktop Mode</text>
+    <text x="14" y="56" fill="#64748B">even when Turbo 250ms (4 Hz) CPU/GPU/Net streaming is active.</text>
+
+    <rect x="566" y="0" width="546" height="68" rx="8" fill="#0B1118" stroke="#1A2633"/>
+    <text x="580" y="22" fill="#34D399" font-weight="700">WEB FALLBACK &amp; PAUSE BEHAVIOR (:3000)</text>
+    <text x="580" y="40" fill="#CBD5E1">When window.__TAURI__ is absent, useSystemStats polls /api/system/overview</text>
+    <text x="580" y="56" fill="#64748B">and honors the header Pause/Resume freeze without losing chart history.</text>
+  </g>
+</svg>

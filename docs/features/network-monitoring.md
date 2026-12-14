@@ -22,46 +22,7 @@ The top toolbar in `NetworkPage` applies consistent scoping and sampling across 
 
 ## Cross-Module Data & Shared Tap Architecture
 
-```mermaid
-flowchart TB
-    subgraph OS["OS Networking & Kernel Primitives"]
-        NIC["Interfaces & Counters<br/>Linux: /sys/class/net, libc::getifaddrs<br/>Windows: GetAdaptersAddresses"]
-        SOCK["Socket & PID Attribution<br/>Linux: /proc/net/{tcp,udp}* + /proc/pid/fd<br/>Windows: IpHelper + TCP EStats"]
-        CAP["Raw Packet Capture<br/>Linux: libpcap.so / AF_PACKET<br/>Windows: Npcap wpcap.dll"]
-        WIFIOS["Wireless Drivers<br/>Linux: nmcli, iw, wireless, rfkill<br/>Windows: wlanapi.dll"]
-        LAN["Neighbor & LAN Discovery<br/>Linux: Netlink RTM_GETNEIGH, /proc/net/arp, ping<br/>Windows: GetIpNetTable2, SendARP, ping"]
-    end
-
-    subgraph Engine["Rust Network Modules (src-tauri/src/network/)"]
-        P1["Phase 1: Overview & TrafficAggregator"]
-        P2["Phase 2: attribution/ & processes/"]
-        P3["Phase 3: connections/ & ConnectionMonitor"]
-        P4["Phase 4: packet_monitor/"]
-        P5["Phase 5: wifi/"]
-        P6["Phase 6: dns/ (RFC 1035 Correlator)"]
-        P7["Phase 7: security/ (Heuristics & Rules)"]
-        P8["Phase 8: speed_test/ (HTTP/TLS, Ping, Jitter, Loss)"]
-        P9["Phase 9: device_discovery/ (Subnets, OUI, NBSTAT)"]
-        P10["Phase 10: analytics/ & pcap_analysis/"]
-    end
-
-    NIC --> P1
-    SOCK --> P2
-    SOCK --> P3
-    CAP --> P4
-    P4 -->|"Shared Tap: set_dns_tap (zero duplicate socket)"| P6
-    WIFIOS --> P5
-    LAN --> P9
-
-    P2 --> P7
-    P3 --> P7
-    P5 --> P7
-    P6 --> P7
-    P9 --> P7
-
-    P1 & P2 & P3 & P4 & P5 & P6 & P7 & P8 & P9 --> P10
-    FILES["Offline .pcap / .pcapng Files"] --> P10
-```
+![Cross-Module Network Data & Shared Packet Tap Architecture](/images/sysmon-network-tap-architecture.svg)
 
 ---
 

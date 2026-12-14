@@ -4,24 +4,7 @@ Understanding how samples flow from the OS kernel to Recharts graphs explains wh
 
 ## Continuous Telemetry Stream Sequence
 
-```mermaid
-sequenceDiagram
-    participant Kernel as OS Kernel (/proc, sysfs, Win32, PDH, DXGI)
-    participant Worker as Tokio spawn_blocking (MonitorEngine)
-    participant Loop as Tauri Event Loop (main.rs)
-    participant Store as Zustand systemStore
-    participant UI as React 19 Pages & Overlays
-
-    loop Every poll_interval_ms (250ms - 10000ms)
-        Loop->>Worker: Acquire MonitorEngine lock & sample delta counters
-        Worker->>Kernel: Read CPU/Mem/GPU/Disk/Net + Battery/Gaming state
-        Kernel-->>Worker: Raw metrics (None if sensor unsupported)
-        Worker-->>Loop: Unified SystemOverview (camelCase JSON)
-        Loop-->>Store: Emit "system_metrics_stream" IPC event
-        Store->>Store: Push circular history point (30s/60s/120s max)
-        Store-->>UI: Selective re-render of subscribed widgets
-    end
-```
+![Continuous Telemetry Stream Sequence](/images/sysmon-telemetry-stream-sequence.svg)
 
 ## Packet & DNS Shared Tap Flow
 
