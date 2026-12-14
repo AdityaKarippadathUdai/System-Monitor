@@ -37,7 +37,7 @@
 │   ├── pages/                          # Overview, Processes, Cpu, Memory, Gpu, Disk, Network, Settings
 │   ├── services/                       # systemMonitor.ts, tauriBridge.ts
 │   ├── store/                          # systemStore.ts
-│   ├── stores/                         # Subsystem Zustand stores (desktop, layout, network phases)
+│   ├── stores/                         # Subsystem Zustand stores (desktop, layout, gaming, 10 network phase stores incl. analytics-store.ts)
 │   ├── types/                          # Unified TypeScript telemetry contracts
 │   └── utils/                          # Null-safe formatters (formatBytes, formatTemperature, etc.)
 ├── src-tauri/                          # Tauri v2 + Rust native desktop backend
