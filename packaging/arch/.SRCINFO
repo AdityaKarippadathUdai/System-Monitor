@@ -1,6 +1,6 @@
 pkgbase = sysmon-pro
 	pkgdesc = Cross-platform real-time hardware telemetry and process monitoring desktop application
-	pkgver = 1.3.0
+	pkgver = 1.4.0
 	pkgrel = 1
 	url = https://github.com/AdityaKarippadathUdai/System-Monitor
 	arch = x86_64

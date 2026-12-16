@@ -22,7 +22,7 @@ sudo apt install -y libfuse2t64 || sudo apt install -y libfuse2
 Or bypass FUSE mounting:
 
 ```bash
-./"SysMon Pro_1.3.0_amd64.AppImage" --appimage-extract-and-run
+./"SysMon Pro_1.4.0_amd64.AppImage" --appimage-extract-and-run
 ```
 
 ### Wi-Fi Analyzer Returns `Scan Permission Required`

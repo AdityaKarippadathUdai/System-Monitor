@@ -1,7 +1,7 @@
 # SysMon Pro — Cross-Platform Desktop & Web Hardware Monitor
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.3.0-indigo.svg)](src-tauri/tauri.conf.json)
+[![Version](https://img.shields.io/badge/Version-1.4.0-indigo.svg)](src-tauri/tauri.conf.json)
 [![React](https://img.shields.io/badge/React-19.0-61dafb?logo=react&logoColor=black)](https://react.dev/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-v4.0-38bdf8?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
 [![Tauri](https://img.shields.io/badge/Tauri-v2.12-ffc131?logo=tauri&logoColor=black)](https://v2.tauri.app/)
@@ -429,11 +429,11 @@ sudo apt-get install -y \
 
 | Target Package | Host OS | Command | Output Path |
 |---|---|---|---|
-| **Linux `.deb`** | Ubuntu / Debian | `npm run tauri build -- --bundles deb` | `src-tauri/target/release/bundle/deb/SysMon Pro_1.3.0_amd64.deb` |
+| **Linux `.deb`** | Ubuntu / Debian | `npm run tauri build -- --bundles deb` | `src-tauri/target/release/bundle/deb/SysMon Pro_1.4.0_amd64.deb` |
 | **Linux `.deb` + `.AppImage`** | Linux | `npm run tauri build -- --bundles deb,appimage` | `src-tauri/target/release/bundle/deb/*.deb` & `appimage/*.AppImage` |
-| **Arch Linux `.pkg.tar.zst`** | Arch Linux | `cd packaging/arch && makepkg -si` | `packaging/arch/sysmon-pro-1.3.0-1-x86_64.pkg.tar.zst` |
-| **Windows `.exe` (Cross-Compile)** | Ubuntu / Debian | `npm run build:windows` | `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SysMon Pro_1.3.0_x64-setup.exe` |
-| **Windows `.exe` (Native)** | Windows 10 / 11 | `npm run tauri build -- --bundles nsis` | `src-tauri\target\release\bundle\nsis\SysMon Pro_1.3.0_x64-setup.exe` |
+| **Arch Linux `.pkg.tar.zst`** | Arch Linux | `cd packaging/arch && makepkg -si` | `packaging/arch/sysmon-pro-1.4.0-1-x86_64.pkg.tar.zst` |
+| **Windows `.exe` (Cross-Compile)** | Ubuntu / Debian | `npm run build:windows` | `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SysMon Pro_1.4.0_x64-setup.exe` |
+| **Windows `.exe` (Native)** | Windows 10 / 11 | `npm run tauri build -- --bundles nsis` | `src-tauri\target\release\bundle\nsis\SysMon Pro_1.4.0_x64-setup.exe` |
 | **Windows `.exe` + `.msi`** | Windows 10 / 11 | `npm run tauri build -- --bundles nsis,msi` | `nsis\*-setup.exe` & `msi\*_x64_en-US.msi` |
 
 ---
@@ -500,7 +500,7 @@ Because Tauri v2's built-in Linux bundler targets `.deb`, `.rpm`, and `.AppImage
    ```bash
    pacman -Qip sysmon-pro-*.pkg.tar.zst
    namcap sysmon-pro-*.pkg.tar.zst
-   sudo pacman -U sysmon-pro-1.3.0-1-x86_64.pkg.tar.zst
+   sudo pacman -U sysmon-pro-1.4.0-1-x86_64.pkg.tar.zst
    ```
    Installed files:
    - `/usr/bin/sysmon-pro` (and `/usr/bin/sysmon-desktop` compatibility symlink)
@@ -562,7 +562,7 @@ You can cross-compile a genuine **Windows 10/11 x64 NSIS `.exe` setup installer*
    ls -lh "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/"*.exe
    file "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/"*.exe
    # Expected output:
-   #   src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SysMon Pro_1.3.0_x64-setup.exe
+   #   src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/SysMon Pro_1.4.0_x64-setup.exe
    #   PE32+ executable (GUI) x86-64, for MS Windows
    ```
 
@@ -593,8 +593,8 @@ You can cross-compile a genuine **Windows 10/11 x64 NSIS `.exe` setup installer*
    ```
 4. **Generated installers**:
    ```text
-   src-tauri\target\release\bundle\nsis\SysMon Pro_1.3.0_x64-setup.exe
-   src-tauri\target\release\bundle\msi\SysMon Pro_1.3.0_x64_en-US.msi
+   src-tauri\target\release\bundle\nsis\SysMon Pro_1.4.0_x64-setup.exe
+   src-tauri\target\release\bundle\msi\SysMon Pro_1.4.0_x64_en-US.msi
    ```
    The NSIS installer creates the `SysMon Pro` Start Menu folder, supports per-user or per-machine installation (`installMode: "both"`), embeds the WebView2 bootstrapper, uses LZMA compression, and registers uninstallation in Windows Settings.
 
@@ -611,7 +611,7 @@ Three independent workflows build artifacts on pushes to `main`/`master`, pull r
   - Installs Arch Linux `nodejs`, `npm`, `rust`, `webkit2gtk-4.1`, `gtk3`, `libayatana-appindicator`, `namcap`, and `desktop-file-utils`, runs `makepkg -s`, validates with `namcap` and `pacman -U`, and uploads the **`SysMon-Pro-Arch-Linux`** artifact (`sysmon-pro-*.pkg.tar.zst`) plus attaches it to GitHub Releases on `v*` tags.
 - **`.github/workflows/build-windows.yml`** (`windows-latest`, Node 22, `x86_64-pc-windows-msvc`):
   - Ensures `makensis` is installed, performs a clean `npm ci --include=optional`, verifies `@rollup/rollup-win32-x64-msvc`, runs `npm run lint`, `npm run build`, `cargo check --all-targets`, and `npm run tauri build -- --bundles nsis,msi`.
-  - Verifies non-empty `.exe` and `.msi` outputs, uploads the **`SysMon-Pro-Windows-x64-Setup`** artifact, and attaches both installers to a **GitHub Release** whenever pushing a `v*` tag (e.g., `git tag v1.3.0 && git push origin v1.3.0`).
+  - Verifies non-empty `.exe` and `.msi` outputs, uploads the **`SysMon-Pro-Windows-x64-Setup`** artifact, and attaches both installers to a **GitHub Release** whenever pushing a `v*` tag (e.g., `git tag v1.4.0 && git push origin v1.4.0`).
 
 ---
 
@@ -631,7 +631,7 @@ Three independent workflows build artifacts on pushes to `main`/`master`, pull r
 | `npm run clean` | `rm -rf dist server.js` | Remove built frontend and server output artifacts. |
 
 ### Tauri Configuration Files
-- **`src-tauri/tauri.conf.json`**: Product name (`SysMon Pro`), version (`1.3.0`), bundle identifier (`com.sysmon.desktop`), window dimensions (`1320x860`, dark theme), tray icon (`icons/icon.png`), valid Tauri v2 `bundle.category` (`"Utility"`), and Windows NSIS/WiX/WebView2 configuration.
+- **`src-tauri/tauri.conf.json`**: Product name (`SysMon Pro`), version (`1.4.0`), bundle identifier (`com.sysmon.desktop`), window dimensions (`1320x860`, dark theme), tray icon (`icons/icon.png`), valid Tauri v2 `bundle.category` (`"Utility"`), and Windows NSIS/WiX/WebView2 configuration.
 - **`src-tauri/tauri.linux.conf.json`**: Overrides `bundle.targets` to `["deb", "appimage"]` for Linux builds.
 - **`src-tauri/capabilities/default.json`**: Grants `core:default`, `core:event:default`, and `shell:default` permissions to the desktop window.
 

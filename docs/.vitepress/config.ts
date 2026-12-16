@@ -58,7 +58,7 @@ export default withMermaid(
 
       footer: {
         message: 'Released under the MIT License. Honest telemetry without fabricated sensors.',
-        copyright: 'Copyright © 2026 Aditya Karippadath Udai — SysMon Pro v1.3.0',
+        copyright: 'Copyright © 2026 Aditya Karippadath Udai — SysMon Pro v1.4.0',
       },
 
       nav: [

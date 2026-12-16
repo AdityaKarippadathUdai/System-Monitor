@@ -72,4 +72,4 @@ npm run tauri build -- --bundles nsis,msi
 | `.github/workflows/build-windows.yml` | `windows-latest` | `SysMon-Pro-Windows-x64-Setup` (`.exe`, `.msi`) |
 | `.github/workflows/docs.yml` | `ubuntu-latest` | VitePress GitHub Pages deployment |
 
-Pushing a version tag matching `v*` (e.g., `git tag v1.3.0 && git push origin v1.3.0`) triggers release asset attachment across Linux, Arch, and Windows workflows.
+Pushing a version tag matching `v*` (e.g., `git tag v1.4.0 && git push origin v1.4.0`) triggers release asset attachment across Linux, Arch, and Windows workflows.

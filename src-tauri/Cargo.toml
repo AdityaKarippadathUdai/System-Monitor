@@ -1,6 +1,6 @@
 [package]
 name = "sysmon-desktop"
-version = "1.3.0"
+version = "1.4.0"
 description = "Cross-platform Desktop System Monitor for Linux and Windows powered by Tauri v2 and Rust"
 authors = ["Aditya Udai <adityaudai1322@gmail.com>"]
 edition = "2021"

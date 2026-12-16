@@ -8,7 +8,7 @@ This guide covers installing, running, and building native **`.deb`** and **`.Ap
 
 ```bash
 sudo apt update
-sudo apt install ./SysMon\ Pro_1.3.0_amd64.deb
+sudo apt install ./SysMon\ Pro_1.4.0_amd64.deb
 ```
 
 Once installed:
@@ -18,8 +18,8 @@ Once installed:
 ### Portable `.AppImage`
 
 ```bash
-chmod +x "SysMon Pro_1.3.0_amd64.AppImage"
-./"SysMon Pro_1.3.0_amd64.AppImage"
+chmod +x "SysMon Pro_1.4.0_amd64.AppImage"
+./"SysMon Pro_1.4.0_amd64.AppImage"
 ```
 
 ::: tip Ubuntu 24.04+ AppImage `libfuse2` Note
@@ -86,8 +86,8 @@ npm run tauri build -- --bundles deb,appimage
 ```
 
 Generated installers:
-- `src-tauri/target/release/bundle/deb/SysMon Pro_1.3.0_amd64.deb`
-- `src-tauri/target/release/bundle/appimage/SysMon Pro_1.3.0_amd64.AppImage`
+- `src-tauri/target/release/bundle/deb/SysMon Pro_1.4.0_amd64.deb`
+- `src-tauri/target/release/bundle/appimage/SysMon Pro_1.4.0_amd64.AppImage`
 
 ## Cross-Compiling Windows `.exe` from Ubuntu
 

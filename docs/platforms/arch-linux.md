@@ -13,7 +13,7 @@ makepkg -si
 Or install a prebuilt `.pkg.tar.zst` archive downloaded from GitHub Releases:
 
 ```bash
-sudo pacman -U sysmon-pro-1.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U sysmon-pro-1.4.0-1-x86_64.pkg.tar.zst
 ```
 
 ### Installed Package Layout

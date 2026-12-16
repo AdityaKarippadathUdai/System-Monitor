@@ -40,7 +40,7 @@ pub fn encode_pcapng_bytes(
     let mut out = Vec::with_capacity(128 + packets.len() * 144);
 
     // 1. Section Header Block (SHB)
-    let app_opt = b"SysMon Pro 1.3.0";
+    let app_opt = b"SysMon Pro 1.4.0";
     let shb_opts = encode_pcapng_options(&[(4, app_opt)]);
     let shb_len = 28 + shb_opts.len() as u32;
     out.extend_from_slice(&0x0A0D0D0Au32.to_le_bytes());

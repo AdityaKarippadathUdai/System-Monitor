@@ -1257,7 +1257,7 @@ export function encodePcapngBuffer(
   const chunks: Buffer[] = [];
 
   // SHB
-  const shbOpts = encodePcapngOptions([[4, Buffer.from('SysMon Pro 1.3.0', 'utf8')]]);
+  const shbOpts = encodePcapngOptions([[4, Buffer.from('SysMon Pro 1.4.0', 'utf8')]]);
   const shbLen = 28 + shbOpts.length;
   const shbHead = Buffer.alloc(24);
   shbHead.writeUInt32LE(0x0a0d0d0a, 0);

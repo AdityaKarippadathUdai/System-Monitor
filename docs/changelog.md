@@ -1,6 +1,12 @@
 # Changelog
 
-This changelog reflects the verified implementation milestones in the SysMon Pro repository (`v1.3.0`).
+This changelog reflects the verified implementation milestones in the SysMon Pro repository (`v1.4.0`).
+
+## v1.4.0 — Documentation Portal, Architecture SVGs & Release Bump
+
+- **Version Bump (`v1.4.0`)**: Synchronized across Tauri (`tauri.conf.json`), Rust crate (`Cargo.toml` / `Cargo.lock`), Arch packaging (`PKGBUILD` / `.SRCINFO`), PCAPNG exporter tags, README, and documentation.
+- **Official VitePress Documentation Site (`docs/`)**: Added isolated VitePress portal deployed to GitHub Pages (`.github/workflows/docs.yml`) covering hardware telemetry, Desktop Experience & Gaming Mode, 10-Phase Network Diagnostics, platform guides, and troubleshooting.
+- **Custom Architecture & Telemetry SVGs**: Added `sysmon-network-tap-architecture.svg` (Cross-Module Network Data & Shared Tap) and `sysmon-telemetry-stream-sequence.svg` (Continuous Telemetry Stream Sequence) plus high-level component and frontend Mermaid diagrams.
 
 ## v1.3.0 — Unified Hardware, Desktop Experience & 10-Phase Network Diagnostics Suite
 

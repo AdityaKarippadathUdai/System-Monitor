@@ -6,7 +6,7 @@
   <span class="sys-pill web">Tauri v2 + Rust + React 19</span>
 </div>
 
-**SysMon Pro** (`v1.3.0`) is an open-source, cross-platform hardware telemetry, process monitor, desktop overlay, and network diagnostics suite. It pairs a unified **React 19 + TypeScript + Tailwind CSS v4** frontend with a native **Rust / Tauri v2** desktop engine—plus a full-stack **Node.js + Express** server on port `3000` for browser-based inspection.
+**SysMon Pro** (`v1.4.0`) is an open-source, cross-platform hardware telemetry, process monitor, desktop overlay, and network diagnostics suite. It pairs a unified **React 19 + TypeScript + Tailwind CSS v4** frontend with a native **Rust / Tauri v2** desktop engine—plus a full-stack **Node.js + Express** server on port `3000` for browser-based inspection.
 
 ## Why SysMon Pro?
 

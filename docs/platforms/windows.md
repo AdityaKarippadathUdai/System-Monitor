@@ -6,8 +6,8 @@ SysMon Pro natively supports **Windows 10 (64-bit)** and **Windows 11 (64-bit)**
 
 | Installer | Recommended Use | Key Features |
 |---|---|---|
-| **NSIS `.exe` (`SysMon Pro_1.3.0_x64-setup.exe`)** | Standard desktop install | Per-user or system-wide (`installMode: "both"`), embedded WebView2 bootstrapper, Start Menu shortcut, LZMA compression |
-| **WiX `.msi` (`SysMon Pro_1.3.0_x64_en-US.msi`)** | Enterprise / scripted deployment | Silent MSI installation (`msiexec /i ... /passive`), Windows Apps & Features registration |
+| **NSIS `.exe` (`SysMon Pro_1.4.0_x64-setup.exe`)** | Standard desktop install | Per-user or system-wide (`installMode: "both"`), embedded WebView2 bootstrapper, Start Menu shortcut, LZMA compression |
+| **WiX `.msi` (`SysMon Pro_1.4.0_x64_en-US.msi`)** | Enterprise / scripted deployment | Silent MSI installation (`msiexec /i ... /passive`), Windows Apps & Features registration |
 
 ## Native Windows Collectors (`#[cfg(target_os = "windows")]`)
 

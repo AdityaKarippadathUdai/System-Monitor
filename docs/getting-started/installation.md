@@ -8,11 +8,11 @@ Release tags (`v*`) attach native installers automatically via GitHub Actions:
 
 | Operating System | Format | Filename Pattern |
 |---|---|---|
-| **Ubuntu / Debian (x64)** | `.deb` | `SysMon Pro_1.3.0_amd64.deb` |
-| **Linux Portable (x64)** | `.AppImage` | `SysMon Pro_1.3.0_amd64.AppImage` |
-| **Arch Linux (x86_64)** | `.pkg.tar.zst` | `sysmon-pro-1.3.0-1-x86_64.pkg.tar.zst` |
-| **Windows 10 / 11 (x64)** | NSIS `.exe` | `SysMon Pro_1.3.0_x64-setup.exe` |
-| **Windows 10 / 11 (x64)** | WiX `.msi` | `SysMon Pro_1.3.0_x64_en-US.msi` |
+| **Ubuntu / Debian (x64)** | `.deb` | `SysMon Pro_1.4.0_amd64.deb` |
+| **Linux Portable (x64)** | `.AppImage` | `SysMon Pro_1.4.0_amd64.AppImage` |
+| **Arch Linux (x86_64)** | `.pkg.tar.zst` | `sysmon-pro-1.4.0-1-x86_64.pkg.tar.zst` |
+| **Windows 10 / 11 (x64)** | NSIS `.exe` | `SysMon Pro_1.4.0_x64-setup.exe` |
+| **Windows 10 / 11 (x64)** | WiX `.msi` | `SysMon Pro_1.4.0_x64_en-US.msi` |
 
 ---
 
@@ -22,7 +22,7 @@ Release tags (`v*`) attach native installers automatically via GitHub Actions:
 
 ```bash
 sudo apt update
-sudo apt install ./SysMon\ Pro_1.3.0_amd64.deb
+sudo apt install ./SysMon\ Pro_1.4.0_amd64.deb
 ```
 
 The package installs the desktop binary and launcher under your desktop application menu (`Utility` category) and creates the `sysmon-desktop` command.
@@ -36,8 +36,8 @@ sudo apt remove sysmon-desktop
 ### From `.AppImage`
 
 ```bash
-chmod +x "SysMon Pro_1.3.0_amd64.AppImage"
-./"SysMon Pro_1.3.0_amd64.AppImage"
+chmod +x "SysMon Pro_1.4.0_amd64.AppImage"
+./"SysMon Pro_1.4.0_amd64.AppImage"
 ```
 
 ::: tip Packet Capture Permissions on Linux
@@ -63,7 +63,7 @@ makepkg -si
 Or install a downloaded `.pkg.tar.zst` archive directly:
 
 ```bash
-sudo pacman -U sysmon-pro-1.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U sysmon-pro-1.4.0-1-x86_64.pkg.tar.zst
 ```
 
 Installed paths on Arch Linux:
@@ -84,16 +84,16 @@ sudo pacman -R sysmon-pro
 
 ### NSIS `.exe` Installer (Recommended)
 
-1. Download `SysMon Pro_1.3.0_x64-setup.exe`.
+1. Download `SysMon Pro_1.4.0_x64-setup.exe`.
 2. Run the setup wizard. It supports both **per-user** and **per-machine** installs (`installMode: "both"`) and embeds the **Microsoft Edge WebView2** bootstrapper automatically if WebView2 is absent.
 3. Launch **SysMon Pro** from the Start Menu (`SysMon Pro` folder).
 
 ### WiX `.msi` Installer
 
-Run `SysMon Pro_1.3.0_x64_en-US.msi` interactively or deploy via `msiexec`:
+Run `SysMon Pro_1.4.0_x64_en-US.msi` interactively or deploy via `msiexec`:
 
 ```powershell
-msiexec /i "SysMon Pro_1.3.0_x64_en-US.msi" /passive
+msiexec /i "SysMon Pro_1.4.0_x64_en-US.msi" /passive
 ```
 
 ::: info Optional Windows Enhancements
