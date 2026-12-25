@@ -631,7 +631,7 @@ Three independent workflows build artifacts on pushes to `main`/`master`, pull r
 | `npm run clean` | `rm -rf dist server.js` | Remove built frontend and server output artifacts. |
 
 ### Tauri Configuration Files
-- **`src-tauri/tauri.conf.json`**: Product name (`SysMon Pro`), version (`1.4.0`), bundle identifier (`com.sysmon.desktop`), window dimensions (`1320x860`, dark theme), tray icon (`icons/icon.png`), valid Tauri v2 `bundle.category` (`"Utility"`), and Windows NSIS/WiX/WebView2 configuration.
+- **`src-tauri/tauri.conf.json`**: Product name (`SysMon Pro`), version (`1.4.0`), bundle identifier (`com.sysmon.desktop`), window dimensions (`1320x860`, dark theme), valid Tauri v2 `bundle.category` (`"Utility"`), and Windows NSIS/WiX/WebView2 configuration. The system tray icon is initialized exclusively in `src-tauri/src/tray/mod.rs` to avoid duplicate Tauri v2 tray instances.
 - **`src-tauri/tauri.linux.conf.json`**: Overrides `bundle.targets` to `["deb", "appimage"]` for Linux builds.
 - **`src-tauri/capabilities/default.json`**: Grants `core:default`, `core:event:default`, and `shell:default` permissions to the desktop window.
 

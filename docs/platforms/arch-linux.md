@@ -86,3 +86,9 @@ namcap PKGBUILD
 makepkg -s
 namcap sysmon-pro-*.pkg.tar.zst
 ```
+
+## Runtime Notes: System Tray & VMware Graphics
+
+- **`libayatana-appindicator` remains required**: `tauri 2.12.5` → `tray-icon 0.25.1` → `libappindicator-sys 0.9.0` loads `libayatana-appindicator3.so.1` dynamically at runtime via `dlopen` (`libloading`), so it may not appear as a direct `DT_NEEDED` entry in `ldd /usr/bin/sysmon-pro`. Do not replace it with the AUR-only `libayatana-appindicator-glib`, which has an incompatible API/ABI.
+- **Deprecation & VMware/Mesa EGL warnings**: See [Platform-Specific Issues](/troubleshooting/platform-issues#libayatana-appindicator-is-deprecated-warning-on-startup) for details on the harmless upstream deprecation warning, enabling **Accelerate 3D graphics** in VMware, and optional per-launch WebKitGTK fallback variables (`WEBKIT_DISABLE_DMABUF_RENDERER=1` / `WEBKIT_DISABLE_COMPOSITING_MODE=1`).
+
